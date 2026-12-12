@@ -3,90 +3,196 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Effodio: describe it, find it</title>
-<meta name="description" content="Effodio searches the files on your Windows PC by what's in them: photos, PDFs, documents, recordings and videos. Everything runs on your computer.">
-<meta property="og:title" content="Effodio: describe it, find it">
-<meta property="og:description" content="Search your own files by what's in them. Private, on your PC.">
-<meta property="og:image" content="https://effodio.nhaajt.com/icon.png">
-<meta name="theme-color" content="#0b0d14">
+<title>Effodio: describe a file, and it finds it</title>
+<meta name="description" content="Effodio searches the files on your Windows PC by what is in them: photos, PDFs, documents, recordings and videos. Everything runs on your computer.">
+<meta property="og:title" content="Effodio: describe a file, and it finds it">
+<meta property="og:description" content="Search your own files by what is in them. Private, on your PC.">
+<meta property="og:image" content="https://effodio.nhaajt.com/og.jpg">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="theme-color" content="#e7eaed">
 <link rel="icon" href="icon.png">
-<link rel="preload" href="fonts/Geist-100-900-latin.woff2" as="font" type="font/woff2" crossorigin>
-<link rel="preload" href="fonts/DepartureMono-Regular.woff2" as="font" type="font/woff2" crossorigin>
-<link rel="modulepreload" href="js/site-data.js">
-<link rel="modulepreload" href="js/frame.js">
-<link rel="stylesheet" href="css/base.css">
-<link rel="stylesheet" href="css/header.css">
-<link rel="stylesheet" href="css/backdrop.css">
-<link rel="stylesheet" href="css/timeline.css">
-<link rel="stylesheet" href="css/grid.css">
-<link rel="stylesheet" href="css/app.css">
+<link rel="preload" href="fonts/geologica-latin.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="pictures/sheet-small.webp" as="image">
+<link rel="stylesheet" href="css/fonts.css">
+<link rel="stylesheet" href="css/site.css">
+<script src="js/early.js"></script>
+<script type="module" src="js/page.js"></script>
 </head>
 <body>
-<a class="skip-link" href="#main-content">Skip to content</a>
-<div class="g-sky" aria-hidden="true"><i></i><i></i><i></i></div>
-<div class="lab-body">
-  <header class="hdr" id="hdr-mount"><a class="g-brand" href="#"><img src="icon.png" alt="" width="24" height="24"><span>Effodio</span></a></header>
-  <div class="lab-shell">
-    <section class="lab-intro" id="intro-mount"></section>
-    <!-- The install line is written here, not built by a script: it's there whatever else loads or doesn't. -->
-    <div class="g-top g-top-static" id="top-install">
-      <div class="g-cmd"><span aria-hidden="true">PS&gt;</span><code>powershell -c "irm https://effodio.nhaajt.com/install.ps1 | iex"</code><button type="button">Copy</button></div>
-      <a class="g-top-link" href="download/Effodio___VERSION___x64-setup.exe"><span data-label>Download .exe</span> <span aria-hidden="true">↓</span></a>
+<a class="skip" href="#install"><span lang="en">Skip to install</span><span lang="vi">Tới phần cài đặt</span></a>
+<header>
+  <a class="mark" href="#top"><img src="icon.png" alt="" width="36" height="36">Effodio</a>
+  <nav>
+    <a class="far" href="#finds"><span lang="en">What it finds</span><span lang="vi">Tìm được gì</span></a>
+    <a class="far" href="#private"><span lang="en">Privacy</span><span lang="vi">Riêng tư</span></a>
+    <a class="far" href="#feedback"><span lang="en">Feedback</span><span lang="vi">Góp ý</span></a>
+    <a href="https://github.com/nhaajtt/effodio">GitHub</a>
+    <button id="language" type="button" lang="vi">Tiếng Việt</button>
+  </nav>
+</header>
+<main id="top">
+
+  <section class="hero" data-scene="0">
+    <div class="pitch">
+      <h1><span lang="en">Describe it.<br>Find it.</span><span lang="vi">Bạn tả.<br>Nó tìm ra.</span></h1>
+      <p class="lede"><span lang="en">Effodio finds the files on your Windows PC by what is in them: the photo, the page of the PDF, the second of the video.</span><span lang="vi">Effodio tìm file trên máy Windows của bạn theo nội dung bên trong: tấm ảnh, trang PDF, đúng giây của video.</span></p>
+      <p class="go"><a class="button" href="download/Effodio___VERSION___x64-setup.exe"><span lang="en">Download for Windows</span><span lang="vi">Tải cho Windows</span></a><a class="button plain" href="https://github.com/nhaajtt/effodio"><svg viewBox="0 0 16 16" width="20" height="20" aria-hidden="true"><path fill="currentColor" d="M8 .2a8 8 0 0 0-2.500 15.600c.4.100.5-.2.5-.4v-1.500c-2.200.5-2.700-1-2.700-1-.4-.9-.9-1.200-.9-1.200-.7-.5.100-.5.100-.5.800.100 1.200.8 1.200.8.700 1.200 1.900.9 2.300.7.100-.5.300-.9.500-1.100-1.800-.2-3.600-.9-3.600-4 0-.9.300-1.600.8-2.100-.100-.2-.4-1 .100-2.100 0 0 .7-.2 2.200.8a7.500 7.500 0 0 1 4 0c1.500-1 2.200-.8 2.200-.8.400 1.100.2 1.900.100 2.100.5.600.8 1.300.8 2.100 0 3.100-1.900 3.700-3.700 3.900.3.300.6.800.6 1.500v2.200c0 .2.100.5.600.4A8 8 0 0 0 8 .2z"/></svg><span lang="en">Source on GitHub</span><span lang="vi">Mã nguồn trên GitHub</span></a></p>
+      <p class="terms"><span lang="en">Free. Nothing leaves your computer.</span><span lang="vi">Miễn phí. Không gì rời khỏi máy bạn.</span></p>
     </div>
+    <form id="ask" role="search">
+      <label for="query"><span lang="en">Try it on these 240 sample files</span><span lang="vi">Thử ngay trên 240 file mẫu này</span></label>
+      <input id="query" type="search" autocomplete="off" maxlength="80" spellcheck="false" data-attr="placeholder" data-en="hot air balloons at sunset" data-vi="khinh khí cầu lúc hoàng hôn" placeholder="hot air balloons at sunset">
+      <p id="said" role="status"></p>
+    </form>
+    <p id="name" class="name"></p>
+  </section>
 
-    <div class="lab-desk-stage" id="desk-stage">
-      <figure class="g-device">
-        <figcaption><i></i><i></i><i></i><span id="screen-note"></span><b>● REC</b></figcaption>
-        <video src="demo.mp4" poster="demo.jpg" muted loop playsinline autoplay preload="metadata"></video>
-      </figure>
+  <section class="wall" id="finds" data-scene="1">
+    <div class="stage">
+      <div class="over">
+        <h2><span lang="en">Photos, by what they show</span><span lang="vi">Ảnh, theo thứ nó chụp</span></h2>
+        <p><span lang="en">There are no tags to add and no names to remember. You say what is in the picture, and the pictures that mean it step forward.</span><span lang="vi">Không cần gắn nhãn, không cần nhớ tên. Bạn nói trong ảnh có gì, những tấm mang nghĩa đó bước ra.</span></p>
+      </div>
+      <div class="field"></div>
+      <ul class="asks">
+          <li data-ask-en="city lights at night" data-ask-vi="đèn thành phố về đêm"><span lang="en">“city lights at night”</span><span lang="vi">“đèn thành phố về đêm”</span></li>
+          <li data-ask-en="something to eat" data-ask-vi="thứ gì đó để ăn"><span lang="en">“something to eat”</span><span lang="vi">“thứ gì đó để ăn”</span></li>
+          <li data-ask-en="an old rusty car" data-ask-vi="xe cũ rỉ sét"><span lang="en">“an old rusty car”</span><span lang="vi">“xe cũ rỉ sét”</span></li>
+          <li data-ask-en="a dog in the snow" data-ask-vi="chó trong tuyết"><span lang="en">“a dog in the snow”</span><span lang="vi">“chó trong tuyết”</span></li>
+      </ul>
     </div>
+  </section>
 
-    <div class="lab-timeline" id="timeline-mount"></div>
-    <main class="lab-grid" id="main-content"></main>
-
-    <section class="g-band" id="private">
-      <p class="g-kicker" id="private-kicker"></p>
-      <p class="lab-intro-lede" id="private-text"></p>
-    </section>
-
-    <section class="g-band" id="install">
-      <p class="g-kicker" id="install-kicker"></p>
-      <h2 class="g-title" id="install-title"></h2>
-      <div class="g-cmd">
-        <span aria-hidden="true">PS&gt;</span>
-        <code id="cmdtext"></code>
-        <button id="copy" type="button"></button>
+  <section class="page" data-scene="2">
+    <div class="stage">
+      <div class="words">
+        <h2><span lang="en">Documents, to the page</span><span lang="vi">Tài liệu, đúng tận trang</span></h2>
+        <p class="asked"><span lang="en">“what the warranty says about water damage”</span><span lang="vi">“bảo hành nói gì khi máy vào nước”</span></p>
+        <p><span lang="en">The PDF opens at page 3, with the passage marked. Not a list of files that contain the word “water”, but the paragraph that answers you.</span><span lang="vi">File PDF mở ra ở trang 3, đoạn cần tìm được đánh dấu. Không phải danh sách file có chữ “nước”, mà đúng đoạn trả lời bạn.</span></p>
       </div>
-      <div class="g-two">
-        <p><span id="one"></span> <a href="install.ps1" id="read"></a></p>
-        <p><span id="two"></span> <a id="exe" href="download/Effodio___VERSION___x64-setup.exe">Effodio___VERSION___x64-setup.exe</a></p>
+      <div class="field"><img src="pictures/warranty.webp" width="1100" height="1100" loading="lazy" alt="Page 3 of the warranty of a coffee grinder"><img class="marked" src="pictures/warranty-marked.webp" width="1100" height="1100" loading="lazy" alt="The same page with the paragraph about water damage marked"></div>
+    </div>
+  </section>
+
+  <section class="film" data-scene="3">
+    <div class="stage">
+      <div class="over">
+        <h2><span lang="en">Videos, to the second</span><span lang="vi">Video, đúng tận giây</span></h2>
+        <p><span lang="en">It looks through the whole film and opens it at the moment you meant. Here every frame stands as high as it matched.</span><span lang="vi">Nó xem hết cả đoạn phim rồi mở đúng khoảnh khắc bạn cần. Ở đây khung hình nào khớp hơn thì đứng cao hơn.</span></p>
       </div>
-      <p class="g-fine">SHA-256 <code>__SHA256__</code></p>
-      <p class="g-fine" id="ffmpeg"></p>
-    </section>
+      <div class="field"></div>
+      <video id="clip" src="media/train.mp4" poster="media/train.jpg" width="1280" height="720" muted loop playsinline preload="none" data-attr="aria-label" data-en="A steam train crossing a stone viaduct, its smoke drifting over the trees" data-vi="Đoàn tàu hơi nước qua cầu đá, khói bay trên rừng cây"></video>
+      <p class="clock"><output id="clock">1:13</output> <span class="asked"><span lang="en">“white smoke over the trees”</span><span lang="vi">“khói trắng trên rừng cây”</span></span></p>
+    </div>
+  </section>
 
-    <section class="g-band" id="feedback">
-      <p class="g-kicker" id="fb-kicker"></p>
-      <h2 class="g-title" id="fb-title"></h2>
-      <form class="g-form" id="fb-form">
-        <textarea id="fb-text" maxlength="4000" rows="5" required></textarea>
-        <input id="fb-contact" type="text" maxlength="200" autocomplete="off">
-        <div class="g-form-row"><button type="submit" id="fb-send"></button><span class="g-fine" id="fb-note"></span></div>
-      </form>
-    </section>
+  <section class="spots" data-scene="8">
+    <h2><span lang="en">Words, wherever they are</span><span lang="vi">Chữ, dù nằm ở đâu</span></h2>
+    <div class="spot one">
+      <img src="pictures/sync-error-marked.webp" width="1100" height="1100" loading="lazy" alt="A screenshot of an error message, with its code SYNC-4412-QX marked">
+      <div><h3><span lang="en">Inside a picture</span><span lang="vi">Nằm trong ảnh</span></h3>
+      <p><span lang="en">Screenshots and scans are read too, so SYNC-4412-QX is found exactly as it is written.</span><span lang="vi">Ảnh chụp màn hình và bản scan cũng được đọc, nên SYNC-4412-QX được tìm đúng từng ký tự.</span></p></div>
+    </div>
+    <div class="spot two">
+      <div><h3><span lang="en">Typed without accents</span><span lang="vi">Gõ không dấu</span></h3>
+      <p><span lang="en">“hoa don tien nuoc” brings up Hóa đơn tiền nước. More than 100 languages work, and you can ask in one for a file written in another.</span><span lang="vi">“hoa don tien nuoc” là ra Hóa đơn tiền nước. Hơn 100 thứ tiếng dùng được, và bạn hỏi bằng tiếng này vẫn ra file viết bằng tiếng khác.</span></p></div>
+      <img src="pictures/water-bill-marked.webp" width="1100" height="1100" loading="lazy" alt="A water bill in Vietnamese, with its title marked">
+    </div>
+    <div class="spot three">
+      <img src="pictures/meeting.webp" width="1100" height="1100" loading="lazy" alt="The sound wave of a recorded meeting, with one sentence picked out">
+      <div><h3><span lang="en">Said out loud</span><span lang="vi">Nói thành lời</span></h3>
+      <p><span lang="en">Effodio can listen to recordings and videos. “Move the launch to Thursday” is found like any text, and plays from that second.</span><span lang="vi">Effodio có thể nghe bản ghi âm và video. Câu “dời ngày ra mắt sang thứ năm” được tìm như mọi dòng chữ, và phát từ đúng giây đó.</span></p></div>
+    </div>
+  </section>
 
-    <footer class="g-foot">
-      <p id="thanks"></p>
-      <p class="g-kicker">© 2026 Nhaajt · v__VERSION__</p>
-    </footer>
+  <section class="app" data-scene="4">
+    <div class="stage">
+      <div class="over">
+        <h2><span lang="en">The app itself, at work</span><span lang="vi">Chính app đang làm việc</span></h2>
+        <p><span lang="en">This page knows 240 files and a small dictionary. The app reads whole sentences, across everything on your disk.</span><span lang="vi">Trang này chỉ biết 240 file và một từ điển nhỏ. Còn app hiểu nguyên câu, trên toàn bộ ổ đĩa của bạn.</span></p>
+      </div>
+      <div class="field"><video id="film" src="demo.mp4" poster="demo.jpg" width="1220" height="780" muted loop playsinline preload="metadata" data-attr="aria-label" data-en="Effodio searching a folder of sample files" data-vi="Effodio tìm trong một thư mục file mẫu"></video></div>
+    </div>
+  </section>
+
+  <section class="map" data-scene="5">
+    <div class="stage">
+      <div class="over">
+        <h2><span lang="en">Your files, sorted by meaning</span><span lang="vi">File của bạn, xếp theo nghĩa</span></h2>
+        <p><span lang="en">On the map, food lies beside recipes and the sea beside the boats, whatever folder they are in. Pick one to see what is nearest to it.</span><span lang="vi">Trên bản đồ, món ăn nằm cạnh công thức, biển nằm cạnh thuyền, dù ở thư mục nào. Chọn một file để xem những file gần nó nhất.</span></p>
+      </div>
+      <div class="field"></div>
+      <p class="picks" id="picks">
+        <button type="button" data-find-en="food" data-find-vi="đồ ăn"><span lang="en">food</span><span lang="vi">đồ ăn</span></button>
+        <button type="button" data-find-en="sea" data-find-vi="biển"><span lang="en">the sea</span><span lang="vi">biển</span></button>
+        <button type="button" data-find-en="city night" data-find-vi="thành phố đêm"><span lang="en">a city at night</span><span lang="vi">thành phố đêm</span></button>
+        <button type="button" data-find-en="animals" data-find-vi="động vật"><span lang="en">animals</span><span lang="vi">động vật</span></button>
+        <button type="button" data-find-en="bill" data-find-vi="hóa đơn"><span lang="en">bills</span><span lang="vi">hóa đơn</span></button>
+      </p>
+      <p id="spot" class="name"></p>
+    </div>
+  </section>
+
+  <section class="more" data-scene="8">
+    <h2><span lang="en">And once it knows your files</span><span lang="vi">Và khi nó đã hiểu file của bạn</span></h2>
+    <figure class="left"><img src="pictures/app-panel.webp" width="820" height="560" loading="lazy" alt="Effodio's small search panel, with a lighthouse found">
+      <figcaption><h3><span lang="en">Call it from any app</span><span lang="vi">Gọi ra từ bất kỳ app nào</span></h3><p><span lang="en">Ctrl + Shift + Space opens a small panel over whatever you are doing.</span><span lang="vi">Ctrl + Shift + Space mở một ô tìm nhỏ đè lên việc bạn đang làm.</span></p></figcaption></figure>
+    <figure class="right"><img src="pictures/app-tidy.webp" width="1220" height="780" loading="lazy" alt="Effodio's tidy up page, with duplicates and blurred photos gathered">
+      <figcaption><h3><span lang="en">Tidy up</span><span lang="vi">Dọn dẹp</span></h3><p><span lang="en">Soft photos, bursts, old screenshots and duplicates, gathered for you to judge. It never moves or deletes a file.</span><span lang="vi">Ảnh mờ, loạt chụp liên tiếp, ảnh màn hình cũ và file trùng, gom lại để bạn quyết. Nó không bao giờ chuyển hay xóa file.</span></p></figcaption></figure>
+    <div class="rest">
+      <div><h3><span lang="en">Ask your files</span><span lang="vi">Hỏi các file của bạn</span></h3><p><span lang="en">A question gets an answer written from what your files say, and each statement points at the page or second it came from.</span><span lang="vi">Đặt câu hỏi, nhận câu trả lời viết từ nội dung file của bạn, mỗi ý chỉ về đúng trang hay đúng giây của nó.</span></p></div>
+      <div><h3><span lang="en">Find a person</span><span lang="vi">Tìm một người</span></h3><p><span lang="en">Name a face once and the name finds every photo of them. Off until you turn it on.</span><span lang="vi">Đặt tên cho một khuôn mặt, từ đó gõ tên là ra mọi ảnh của người ấy. Tắt cho tới khi bạn bật.</span></p></div>
+      <div><h3><span lang="en">Narrow it down</span><span lang="vi">Thu hẹp dần</span></h3><p><span lang="en">Kind, folder, type and date go in the same box as your words. A minus steers away from something.</span><span lang="vi">Loại, thư mục, đuôi file và ngày tháng gõ chung một ô với câu tìm. Dấu trừ để tránh một thứ.</span></p></div>
+    </div>
+  </section>
+
+  <section class="private" id="private" data-scene="6" data-dark>
+    <div class="words">
+      <h2><span lang="en">Nothing leaves your computer</span><span lang="vi">Không gì rời khỏi máy bạn</span></h2>
+      <p class="large"><span lang="en">It goes online once, to download the models. After that you can pull the cable out and it finds things just the same.</span><span lang="vi">Nó chỉ lên mạng một lần để tải model. Sau đó bạn rút dây mạng ra, nó vẫn tìm y như cũ.</span></p>
+      <ul>
+        <li><span lang="en">It only reads your files. It never changes, moves or uploads one.</span><span lang="vi">Nó chỉ đọc file. Không bao giờ sửa, chuyển hay tải lên file nào.</span></li>
+        <li><span lang="en">It skips keys, certificates and password files, and hidden and system folders.</span><span lang="vi">Nó bỏ qua khóa, chứng chỉ và file mật khẩu, cùng thư mục ẩn và thư mục hệ thống.</span></li>
+        <li><span lang="en">There is no account, and nobody but you can see what you search for.</span><span lang="vi">Không cần tài khoản, và ngoài bạn ra không ai thấy bạn tìm gì.</span></li>
+      </ul>
+    </div>
+    <div class="field"></div>
+  </section>
+
+  <section class="install" id="install" data-scene="8">
+    <div class="over"><h2><span lang="en">One line installs it</span><span lang="vi">Một dòng lệnh là cài xong</span></h2>
+    <p class="large"><span lang="en">Windows 10 or 11, and up to 3.8 GB of disk for the models. Run this in PowerShell, and again any time to update.</span><span lang="vi">Windows 10 hoặc 11, và tối đa 3,8 GB ổ đĩa cho các model. Chạy dòng này trong PowerShell, muốn cập nhật thì chạy lại.</span></p></div>
+    <div class="command" data-ui><code id="line">powershell -c "irm https://effodio.nhaajt.com/install.ps1 | iex"</code><button id="copy" type="button">Copy</button></div>
+    <div class="ways">
+      <div><h3><span lang="en">What the line does</span><span lang="vi">Dòng lệnh đó làm gì</span></h3>
+      <p><span lang="en">It downloads the installer from this site, checks its SHA-256 and installs it for your user only.</span><span lang="vi">Nó tải bộ cài từ trang này, kiểm SHA-256 rồi cài chỉ cho tài khoản của bạn.</span> <a href="install.ps1"><span lang="en">Read the script first</span><span lang="vi">Đọc script trước</span></a></p></div>
+      <div><h3><span lang="en">Or take the installer</span><span lang="vi">Hoặc tải bộ cài</span></h3>
+      <p><a href="download/Effodio___VERSION___x64-setup.exe">Effodio___VERSION___x64-setup.exe</a>. <span lang="en">It isn't signed yet, so Windows asks before running it: More info, then Run anyway.</span><span lang="vi">Nó chưa được ký số nên Windows sẽ hỏi trước khi chạy: More info rồi Run anyway.</span></p>
+      <p class="sum">SHA-256 <code>__SHA256__</code></p></div>
+    </div>
+  </section>
+
+  <section class="feedback" id="feedback" data-scene="8">
+    <div class="words">
+      <h2><span lang="en">What should it find next?</span><span lang="vi">Bạn muốn nó tìm thêm gì?</span></h2>
+      <p><span lang="en">Something broke, or there is a thing you wish Effodio could find? Tell me here.</span><span lang="vi">Có gì bị lỗi, hay có thứ bạn muốn Effodio tìm được? Nhắn mình ở đây.</span></p>
+    </div>
+    <form id="feedback-form">
+      <label for="text"><span lang="en">What happened, or what would you like it to do?</span><span lang="vi">Chuyện gì đã xảy ra, hoặc bạn muốn nó làm được gì?</span></label>
+      <textarea id="text" name="text" maxlength="4000" rows="5" required></textarea>
+      <label for="contact"><span lang="en">How to reach you, if you want an answer</span><span lang="vi">Cách liên lạc, nếu bạn muốn được trả lời</span></label>
+      <input id="contact" name="contact" type="text" maxlength="200" autocomplete="off">
+      <p class="send"><button id="send" class="button" type="submit"><span lang="en">Send</span><span lang="vi">Gửi</span></button> <span id="feedback-note" role="status">Only what you write here is sent, with the version number.</span></p>
+    </form>
+  </section>
+</main>
+<footer data-scene="7">
+  <div class="foot">
+    <p><span lang="en">Version __VERSION__, by <a href="https://www.nhaajt.com">Nhaajt</a>. <a href="https://github.com/nhaajtt/effodio">Source on GitHub</a>.</span><span lang="vi">Phiên bản __VERSION__, của <a href="https://www.nhaajt.com">Nhaajt</a>. <a href="https://github.com/nhaajtt/effodio">Mã nguồn trên GitHub</a>.</span></p>
+    <p><span lang="en">Built on EmbeddingGemma 2, llama.cpp, Tauri and SQLite. Not affiliated with Google or Microsoft.</span><span lang="vi">Dựng trên EmbeddingGemma 2, llama.cpp, Tauri và SQLite. Không liên kết với Google hay Microsoft.</span></p>
+    <p><span lang="en">Photographs: 160 photographers on StockSnap, CC0, <a href="pictures/PHOTOS.txt">every name and source</a>. Film: <a href="https://commons.wikimedia.org/wiki/File:Aerial_views_of_the_Jacobite_Steam_Train_crossing_the_Glenfinnan_Viaduct,_Glenfinnan,_Lochaber_Highland,_United_Kingdom.webm">the Jacobite at Glenfinnan</a> by Mohammad Usaid Abbasi, CC BY 3.0, cut. The documents are made up.</span><span lang="vi">Ảnh: 160 người chụp trên StockSnap, CC0, <a href="pictures/PHOTOS.txt">đủ tên và nguồn</a>. Phim: <a href="https://commons.wikimedia.org/wiki/File:Aerial_views_of_the_Jacobite_Steam_Train_crossing_the_Glenfinnan_Viaduct,_Glenfinnan,_Lochaber_Highland,_United_Kingdom.webm">đoàn tàu Jacobite ở Glenfinnan</a> của Mohammad Usaid Abbasi, CC BY 3.0, đã cắt. Các tài liệu là giả định.</span></p>
   </div>
-</div>
-<div id="cursor-mount"></div>
-<script type="module" src="js/header.js"></script>
-<script type="module" src="js/backdrop.js"></script>
-<script type="module" src="js/timeline.js"></script>
-<script type="module" src="js/grid.js"></script>
-<script type="module" src="js/page.js"></script>
-<script type="module" src="js/feedback.js"></script>
+  <p class="field" aria-hidden="true"><span class="giant">Effodio</span></p>
+</footer>
 </body>
 </html>
