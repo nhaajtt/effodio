@@ -2,11 +2,12 @@
 // sources. Also where the two downloads-on-request are switched on: that model, and the one that listens to recordings.
 
 import * as api from "./api";
+import { heading } from "./albums";
 import { Hit } from "./api";
 import { locale, t } from "./i18n";
-import { memberCard } from "./more";
-import { report } from "./results";
-import { escapeHtml, h, icon } from "./ui";
+import { openHit, report, tileOf, Wall } from "./results";
+import { escapeHtml, h } from "./ui";
+import type { Room } from "./window";
 
 interface Kit {
   ready: boolean;
@@ -21,7 +22,7 @@ const megabytes = (bytes: number) => Math.round(bytes / 2 ** 20);
 /** A card for something that needs a download first. `ready` draws what's there once it has arrived. */
 function kitCard(name: "speech" | "answers" | "media", title: string, body: string, ready: () => HTMLElement | null): HTMLElement {
   const slot = h("div.kit-slot");
-  const card = h("div.group-card.glass.kit", h("header", title), h("p", body), slot);
+  const card = h("section.offer", h("h2", title), h("p", body), slot);
   let timer = 0;
   const draw = async () => {
     const kit = (await api.ask<Record<string, Kit>>({ op: "kits" }))[name];
@@ -33,18 +34,18 @@ function kitCard(name: "speech" | "answers" | "media", title: string, body: stri
       clearInterval(timer);
       timer = 0;
       // Once the answers kit is there, the line about its download has nothing left to say.
-      if (name === "answers") card.querySelector("p")?.remove();
+      if (name === "answers") card.classList.add("ready");
       slot.replaceChildren(ready() ?? "");
     } else if (kit.getting) {
       const share = kit.total ? (kit.done / kit.total) * 100 : 0;
-      slot.replaceChildren(h("div.meter", h("i", { style: { width: `${share}%` } })), h("span.small", t("kit.getting", { done: megabytes(kit.done), total: megabytes(kit.total) })));
+      slot.replaceChildren(h("div.meter", h("i", { style: { width: `${share}%` } })), h("p", t("kit.getting", { done: megabytes(kit.done), total: megabytes(kit.total) })));
       if (!timer) timer = window.setInterval(() => void draw().catch(() => {}), 1500);
     } else {
       clearInterval(timer);
       timer = 0;
-      const get = h("button.button.primary", icon("drop", 16), t("kit.get"));
+      const get = h("button.button.primary", { type: "button" }, t("kit.get"));
       get.addEventListener("click", () => api.ask({ op: "kit_get", kit: name }).then(draw, report));
-      slot.replaceChildren(get, kit.error ? h("span.small", t("kit.failed", { error: kit.error })) : "");
+      slot.replaceChildren(get, kit.error ? h("p.wrong", t("kit.failed", { error: kit.error })) : "");
     }
   };
   draw().catch(report);
@@ -65,49 +66,36 @@ function answerText(text: string, pick: (index: number) => void): HTMLElement {
   return block;
 }
 
-export async function mountAsk(container: HTMLElement): Promise<void> {
-  const body = h("div.groups");
-  container.replaceChildren(h("div.view", h("div.heading", h("h2", t("ask.title")), h("p", t("ask.body"))), body));
+export async function mountAsk({ content }: Room): Promise<void> {
+  const body = h("div.asking");
+  content.replaceChildren(h("div.scroll", heading(t("ask.title"), t("ask.body")), body));
 
   const asking = () => {
     const input = h("input", { type: "text", placeholder: t("ask.placeholder"), spellcheck: false });
-    const go = h("button.button.primary", icon("spark", 16), t("ask.go"));
+    const go = h("button.button.primary", { type: "button" }, t("ask.go"));
     const out = h("div.ask-out");
     const run = async () => {
       const question = input.value.trim();
       if (!question || go.disabled) return;
       go.disabled = true;
-      out.replaceChildren(h("div.thinking", h("i"), h("i"), h("i"), h("span", t("ask.thinking"))));
+      out.replaceChildren(h("div.thinking", h("div.meter.endless", h("i")), h("p", t("ask.thinking"))));
       try {
         const result = await api.ask<{ answer: string | null; sources: Hit[]; seconds: number }>({ op: "ask_files", q: question, language: locale });
         if (!result.answer) {
-          out.replaceChildren(h("p.small", t("ask.nothing")));
+          out.replaceChildren(h("p.answer", t("ask.nothing")));
           return;
         }
-        const cards = result.sources.map((hit, index) => {
-          const card = memberCard({ file: hit.file, path: hit.path, kind: hit.kind, size: hit.size, modified: hit.modified }, undefined, String(index + 1));
-          card.addEventListener("click", (event) => {
-            // A source opens at its page or its second, where the answer came from.
-            event.stopImmediatePropagation();
-            const page = hit.segment_kind === "page" ? hit.loc : null;
-            const second = hit.segment_kind === "sound" || hit.segment_kind === "frame" ? hit.loc : null;
-            void api.openResult(hit.path, page, second).catch(report);
-          }, true);
-          return card;
-        });
+        // A source opens at its page or its second, where the answer came from.
+        const tiles = result.sources.map((hit, index) => tileOf(hit, { side: 512, label: String(index + 1), onclick: () => void openHit(hit).catch(report) }));
         const flash = (index: number) => {
-          const card = cards[index];
-          if (!card) return;
-          card.scrollIntoView({ block: "nearest", behavior: "smooth" });
-          card.classList.remove("flash");
-          void card.offsetWidth;
-          card.classList.add("flash");
+          const tile = tiles[index]?.element;
+          if (!tile) return;
+          tile.scrollIntoView({ block: "nearest", behavior: "smooth" });
+          tile.focus({ preventScroll: true });
         };
-        out.replaceChildren(
-          answerText(result.answer, flash),
-          h("div.sources-head", t("ask.sources"), h("span.pill", t("ask.took", { s: Math.round(result.seconds) }))),
-          h("div.members", ...cards),
-        );
+        const wall = new Wall({ height: () => 180 });
+        out.replaceChildren(answerText(result.answer, flash), h("p.took", t("ask.took", { s: Math.round(result.seconds), n: result.sources.length })), wall.element);
+        wall.set(tiles);
       } catch (error) {
         out.replaceChildren();
         report(error);
@@ -121,14 +109,14 @@ export async function mountAsk(container: HTMLElement): Promise<void> {
       if (event.key === "Enter") void run();
     });
     setTimeout(() => input.focus(), 50);
-    return h("div.ask", h("div.ask-box", input, go), out);
+    return h("div", h("div.question", input, go), out);
   };
 
   const listening = () => {
-    const toggle = h("button.button");
+    const toggle = h("button.button", { type: "button" });
     const show = async () => {
       const on = !!(await api.getConfig()).speech;
-      toggle.replaceChildren(icon(on ? "check" : "audio", 16), on ? t("kit.turnOff") : t("kit.turnOn"));
+      toggle.textContent = on ? t("kit.turnOff") : t("kit.turnOn");
       toggle.classList.toggle("primary", !on);
     };
     toggle.addEventListener("click", async () => {
@@ -150,7 +138,7 @@ export async function mountAsk(container: HTMLElement): Promise<void> {
   if (kits && !kits.media.ready) {
     const card = kitCard("media", t("kit.media.title"), t("kit.media"), () => {
       void api.indexNow();
-      return h("span.pill", icon("check", 14), "FFmpeg");
+      return h("p", t("kit.media.ready"));
     });
     body.prepend(card);
   }

@@ -5,7 +5,7 @@ import { getCurrentWebview } from "@tauri-apps/api/webview";
 import * as api from "./api";
 import { Filters, Hit, SearchResult } from "./api";
 import { t } from "./i18n";
-import { Lens, lightbox, list, Preview, report } from "./results";
+import { lightbox, openHit, report, Sheet, Tile } from "./results";
 import { day, debounce, fileName, h, icon, toast } from "./ui";
 
 export interface FinderParts {
@@ -13,13 +13,14 @@ export interface FinderParts {
   input: HTMLInputElement;
   filters: HTMLElement;
   results: HTMLElement;
-  preview: Preview | null;
-  make: (hit: Hit, index: number) => HTMLElement;
-  /** How many results sit side by side (1 in a list). */
-  columns: () => number;
+  sheet: Sheet;
+  /** Puts the results on the page. */
+  render: (hits: Hit[]) => Tile[];
+  /** The result beside, above or below another; a list has only above and below. */
+  step: ((index: number, key: "left" | "right" | "up" | "down") => number) | null;
   limit: number;
-  /** What the results area shows before anything is typed. */
-  idle: () => HTMLElement;
+  /** Shows what's there before anything is typed. */
+  idle: () => void;
   /** Words added to every search (the window's kind filter). */
   suffix?: () => string;
   onChange?: (result: SearchResult | null, selected: Hit | null) => void;
@@ -38,8 +39,7 @@ export class Finder {
   faces = false;
   /** A result whose likes are shown. */
   likeness: Hit | null = null;
-  private elements: HTMLElement[] = [];
-  private lens: Lens;
+  private tiles: Tile[] = [];
   private sequence = 0;
   /** The arrows were used: Space now previews rather than types. */
   private moved = false;
@@ -48,7 +48,6 @@ export class Finder {
   private stops: (() => void)[] = [];
 
   constructor(private parts: FinderParts) {
-    this.lens = new Lens(parts.results);
     const typed = debounce(() => void this.run(true), 70);
     parts.input.addEventListener("input", () => {
       this.moved = false;
@@ -63,9 +62,6 @@ export class Finder {
     parts.results.addEventListener("dblclick", (event) => {
       if ((event.target as HTMLElement).closest("[data-index]")) this.open();
     });
-    const resizes = new ResizeObserver(() => this.lens.moveTo(this.elements[this.selected] ?? null, false));
-    resizes.observe(parts.results);
-    this.stops.push(() => resizes.disconnect());
     const drops = getCurrentWebview().onDragDropEvent((event) => {
       const payload = event.payload;
       document.body.classList.toggle("dropping", payload.type === "enter" || payload.type === "over");
@@ -76,10 +72,9 @@ export class Finder {
       }
     });
     this.stops.push(() => void drops.then((stop) => stop()).catch(() => {}));
-    this.showIdle();
   }
 
-  /** Stops listening for drops and size changes: the view it was made for is gone. */
+  /** Stops listening for drops: the window it was made for is gone. */
   dispose(): void {
     for (const stop of this.stops.splice(0)) stop();
     document.body.classList.remove("dropping");
@@ -99,6 +94,15 @@ export class Finder {
     void this.run(false);
   }
 
+  /** Nothing is asked any more. */
+  clear(): void {
+    this.sequence++;
+    this.parts.searchbox.classList.remove("busy");
+    this.parts.input.value = "";
+    this.clearSpecial(false);
+    this.showIdle();
+  }
+
   focus(): void {
     this.parts.input.focus();
     this.parts.input.select();
@@ -108,14 +112,13 @@ export class Finder {
     return `${this.query} ${this.parts.suffix?.() ?? ""}`.trim();
   }
 
-  private showIdle(): void {
+  showIdle(): void {
     this.hits = [];
-    this.elements = [];
+    this.tiles = [];
     this.selected = -1;
-    this.parts.results.replaceChildren(this.parts.idle());
-    this.lens.moveTo(null);
     this.parts.filters.replaceChildren();
-    this.parts.preview?.clear();
+    this.parts.sheet.clear();
+    this.parts.idle();
     this.parts.onChange?.(null, null);
   }
 
@@ -157,17 +160,20 @@ export class Finder {
     this.hits = result.hits;
     this.renderFilters(result.filters);
     if (!result.hits.length) {
-      this.elements = [];
+      this.tiles = [];
       this.selected = -1;
-      this.parts.results.replaceChildren(
-        h("div.empty", h("h2", t("search.nothing")), h("p", t("search.nothingHint"))),
-      );
-      this.lens.moveTo(null);
-      this.parts.preview?.clear();
+      this.parts.render([]);
+      this.parts.sheet.clear();
       this.parts.onChange?.(result, null);
       return;
     }
-    this.elements = list(this.parts.results, result.hits, this.parts.make);
+    this.tiles = this.parts.render(result.hits);
+    this.tiles.forEach((tile, index) => {
+      tile.element.dataset.index = String(index);
+      tile.element.id = `hit-${index}`;
+      tile.element.setAttribute("role", "option");
+      tile.element.removeAttribute("aria-selected");
+    });
     this.parts.results.scrollTop = 0;
     // While typing, the selection stays on the same file when it's still there.
     const again = keep === undefined ? -1 : result.hits.findIndex((hit) => hit.file === keep);
@@ -177,7 +183,7 @@ export class Finder {
 
   private renderFilters(filters: Filters): void {
     const chips: HTMLElement[] = [];
-    const add = (text: string) => chips.push(h("span.pill.accent", text));
+    const add = (text: string) => chips.push(h("span", text));
     for (const kind of filters.kinds) add(t(`kind.${kind}`));
     for (const folder of filters.folders) add(t("filter.in", { folder }));
     for (const ext of filters.extensions) add(t("filter.ext", { ext }));
@@ -192,23 +198,20 @@ export class Finder {
     if (!this.hits.length) return;
     const next = Math.max(0, Math.min(this.hits.length - 1, index));
     const changed = next !== this.selected;
-    this.elements[this.selected]?.removeAttribute("aria-selected");
+    this.tiles[this.selected]?.element.removeAttribute("aria-selected");
     this.selected = next;
-    const element = this.elements[next];
+    const element = this.tiles[next]?.element;
     element?.setAttribute("aria-selected", "true");
-    this.lens.moveTo(element ?? null, scroll);
+    this.parts.input.setAttribute("aria-activedescendant", `hit-${next}`);
+    if (scroll) element?.scrollIntoView({ block: "nearest" });
     if (changed || result) {
-      this.parts.preview?.show(this.hits[next], this.fullQuery());
+      this.parts.sheet.show(this.hits[next], this.fullQuery());
       this.parts.onChange?.(result, this.hits[next]);
     }
   }
 
   open(): void {
-    const hit = this.current;
-    if (!hit) return;
-    const page = hit.segment_kind === "page" ? hit.loc : null;
-    const second = hit.segment_kind === "sound" || hit.segment_kind === "frame" ? hit.loc : null;
-    api.openResult(hit.path, page, second).catch(report);
+    if (this.current) openHit(this.current).catch(report);
   }
 
   /** Searches by a picture, a recording or a video. */
@@ -234,11 +237,11 @@ export class Finder {
     const picture = h("img", { alt: "" });
     api.thumbnail(path, 96).then((url) => (picture.src = url), () => picture.remove());
     this.chip = h(
-      "div.example-chip.glass",
+      "div.example",
       { title: `${t("search.byExample")} ${name}` },
       picture,
-      h("span", { style: { maxWidth: "130px", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" } }, name),
-      h("button.icon-button", { title: t("search.clearExample"), style: { width: "24px", height: "24px" }, onclick: () => this.clearSpecial(true) }, icon("close", 13)),
+      h("span", name),
+      h("button", { type: "button", title: t("search.clearExample"), "aria-label": t("search.clearExample"), onclick: () => this.clearSpecial(true) }, icon("close", 14)),
     );
     this.parts.input.before(this.chip);
     this.parts.input.focus();
@@ -267,36 +270,32 @@ export class Finder {
 
   /** The keys that work in the search box. Returns whether the key was used. */
   key(event: KeyboardEvent): boolean {
-    const columns = Math.max(1, this.parts.columns());
     const used = () => {
       event.preventDefault();
       return true;
     };
+    const go = (key: "left" | "right" | "up" | "down", times = 1) => {
+      this.moved = true;
+      let at = this.selected;
+      for (let count = 0; count < times; count++) at = this.parts.step?.(at, key) ?? at + (key === "up" ? -1 : 1);
+      this.select(at);
+      return used();
+    };
     const hit = this.current;
     switch (event.key) {
       case "ArrowDown":
-        this.moved = true;
-        this.select(this.selected + columns);
-        return used();
+        return go("down");
       case "ArrowUp":
-        this.moved = true;
-        this.select(this.selected - columns);
-        return used();
+        return go("up");
       case "ArrowRight":
-      case "ArrowLeft": {
-        // In a grid, once you're moving among results; in a list the arrows stay with the text.
-        if (columns === 1 || !this.moved) return false;
-        this.select(this.selected + (event.key === "ArrowRight" ? 1 : -1));
-        return used();
-      }
+      case "ArrowLeft":
+        // On the wall, once you're moving among results; in a list the arrows stay with the text.
+        if (!this.parts.step || !this.moved) return false;
+        return go(event.key === "ArrowRight" ? "right" : "left");
       case "PageDown":
-        this.moved = true;
-        this.select(this.selected + columns * 5);
-        return used();
+        return go("down", 4);
       case "PageUp":
-        this.moved = true;
-        this.select(this.selected - columns * 5);
-        return used();
+        return go("up", 4);
       case "Enter":
         if (!hit) return false;
         if (event.ctrlKey) api.reveal(hit.path).catch(report);

@@ -4,10 +4,10 @@ import * as api from "./api";
 import { Config, Status } from "./api";
 import { setLanguage, t } from "./i18n";
 import { report } from "./results";
-import { applyAppearance, bytes, h, icon, number, toast } from "./ui";
+import { applyAppearance, bytes, h, number, toast } from "./ui";
 
 export function toggle(checked: boolean, onChange: (value: boolean) => void, label: string): HTMLButtonElement {
-  const element = h("button.switch", { role: "switch", "aria-checked": String(checked), "aria-label": label });
+  const element = h("button.switch", { type: "button", role: "switch", "aria-checked": String(checked), "aria-label": label });
   element.addEventListener("click", () => {
     const next = element.getAttribute("aria-checked") !== "true";
     element.setAttribute("aria-checked", String(next));
@@ -19,7 +19,7 @@ export function toggle(checked: boolean, onChange: (value: boolean) => void, lab
 export function segmented<T extends string>(options: [T, string][], value: T, onChange: (value: T) => void): HTMLElement {
   const group = h("div.segmented", { role: "group" });
   for (const [key, label] of options) {
-    const button = h("button", { "aria-pressed": String(key === value) }, label);
+    const button = h("button", { type: "button", "aria-pressed": String(key === value) }, label);
     button.addEventListener("click", () => {
       for (const other of group.children) other.setAttribute("aria-pressed", "false");
       button.setAttribute("aria-pressed", "true");
@@ -58,8 +58,10 @@ let listening: (() => void)[] = [];
 export async function mountSettings(container: HTMLElement): Promise<void> {
   let settings: Config = await api.getConfig();
   let current: Status | null = null;
-  const page = h("div.settings");
-  container.replaceChildren(h("div.view", h("div.heading", h("h2", t("settings.title"))), page));
+  const index = h("nav");
+  const page = h("div.sections");
+  const scroller = h("div.scroll", h("div.settings", h("header", h("h1", t("settings.title")), index), page));
+  container.replaceChildren(scroller);
 
   const save = async (change: (draft: Config) => void, redraw = false) => {
     const draft: Config = structuredClone(settings);
@@ -71,23 +73,22 @@ export async function mountSettings(container: HTMLElement): Promise<void> {
       settings = await api.getConfig();
       redraw = true;
     }
-    applyAppearance(settings.theme, settings.accent);
+    applyAppearance(settings.theme);
     if (redraw) draw();
   };
 
   const draw = () => {
     // Folders
     const folders = h("div.folder-list");
-    if (!settings.roots.length) folders.append(h("div.note", t("settings.folders.none")));
+    if (!settings.roots.length) folders.append(h("p", t("settings.folders.none")));
     for (const root of settings.roots) {
       folders.append(
         h(
           "div.folder",
-          icon("folder", 17),
-          h("span.path", { title: root.path }, root.path),
+          h("span", { title: root.path }, root.path),
           h(
-            "button.button.quiet",
-            { onclick: () => void save((draft) => (draft.roots = draft.roots.filter((other) => other.path !== root.path)), true) },
+            "button.plain",
+            { type: "button", onclick: () => void save((draft) => (draft.roots = draft.roots.filter((other) => other.path !== root.path)), true) },
             t("settings.folders.remove"),
           ),
         ),
@@ -106,14 +107,13 @@ export async function mountSettings(container: HTMLElement): Promise<void> {
           }, true);
         },
       },
-      icon("plus", 16),
       t("settings.folders.add"),
     );
-    const skipFolders = h("textarea", { placeholder: t("settings.skip.folders"), spellcheck: false, value: settings.rules.skip_folders.join("\n") });
+    const skipFolders = h("textarea", { placeholder: t("settings.skip.folders"), "aria-label": t("settings.skip.folders"), spellcheck: false, value: settings.rules.skip_folders.join("\n") });
     skipFolders.addEventListener("change", () =>
       void save((draft) => (draft.rules.skip_folders = skipFolders.value.split("\n").map((line) => line.trim()).filter(Boolean))),
     );
-    const skipTypes = h("input.input", { placeholder: t("settings.skip.extensions"), spellcheck: false, value: settings.rules.skip_extensions.join(", "), style: { width: "260px" } });
+    const skipTypes = h("input", { type: "text", placeholder: t("settings.skip.extensions"), "aria-label": t("settings.skip.extensions"), spellcheck: false, value: settings.rules.skip_extensions.join(", ") });
     skipTypes.addEventListener("change", () =>
       void save((draft) => (draft.rules.skip_extensions = skipTypes.value.split(/[\s,;]+/).map((ext) => ext.replace(/^\./, "").trim().toLowerCase()).filter(Boolean))),
     );
@@ -131,7 +131,7 @@ export async function mountSettings(container: HTMLElement): Promise<void> {
           })
         : t("settings.speed.none"),
     );
-    const measure = h("button.button", t("settings.speed.run"));
+    const measure = h("button.button", { type: "button" }, t("settings.speed.run"));
     measure.addEventListener("click", () => {
       measure.disabled = true;
       measure.textContent = t("settings.speed.running");
@@ -144,18 +144,16 @@ export async function mountSettings(container: HTMLElement): Promise<void> {
     const door = settings.door;
     const address = `http://127.0.0.1:${door.port}/search?q=…`;
     const doorDetails = door.enabled
-      ? h(
-          "div",
-          { style: { display: "grid", gap: "10px" } },
-          h("div.field", h("div.label", h("span", t("settings.door.address")), h("span.mono", address))),
+      ? [
+          h("div.field", h("div.label", h("span", t("settings.door.address")), h("small", address))),
           h(
             "div.field",
-            h("div.label", h("span", t("settings.door.token")), h("span.mono", `${door.token.slice(0, 10)}…${door.token.slice(-6)}`)),
-            h("button.button", { onclick: () => void navigator.clipboard.writeText(door.token).then(() => toast(t("action.copied"))) }, t("settings.door.copy")),
+            h("div.label", h("span", t("settings.door.token")), h("small", `${door.token.slice(0, 10)}…${door.token.slice(-6)}`)),
+            h("button.button", { type: "button", onclick: () => void navigator.clipboard.writeText(door.token).then(() => toast(t("action.copied"))) }, t("settings.door.copy")),
           ),
-          h("div.mono", { style: { color: "var(--ink-3)" } }, `curl -H "Authorization: Bearer <token>" "http://127.0.0.1:${door.port}/search?q=lighthouse+at+dusk"`),
-        )
-      : null;
+          h("pre", `curl -H "Authorization: Bearer <token>" "http://127.0.0.1:${door.port}/search?q=lighthouse+at+dusk"`),
+        ]
+      : [];
 
     // The index
     const counts = current?.counts;
@@ -163,91 +161,75 @@ export async function mountSettings(container: HTMLElement): Promise<void> {
       ? t("settings.index.body", { files: number(counts.files), vectors: number(counts.vectors), size: bytes(current!.index_bytes) })
       : "…";
 
-    page.replaceChildren(
-      h(
-        "section.glass",
-        { "data-light": "" },
-        h("h3", t("settings.folders")),
-        h("p.note", t("settings.folders.body")),
-        folders,
-        h("div", addFolders),
-        h("h3", { style: { marginTop: "6px" } }, t("settings.skip")),
-        skipFolders,
-        skipTypes,
-      ),
-      h(
-        "section.glass",
-        { "data-light": "" },
-        h("h3", t("settings.reading")),
-        current && !current.ffmpeg ? h("div.warning", t("settings.ffmpeg.missing")) : null,
-        h("div.field", h("div.label", h("span", t("settings.ocr")), languages), toggle(settings.ocr, (value) => void save((draft) => (draft.ocr = value)), t("settings.ocr"))),
-        field(t("settings.pause"), toggle(settings.paused, (value) => void save((draft) => (draft.paused = value)), t("settings.pause"))),
-        field(t("settings.power"), toggle(settings.only_on_power, (value) => void save((draft) => (draft.only_on_power = value)), t("settings.power"))),
-        field(t("settings.updates"), toggle(settings.updates !== false, (value) => void save((draft) => (draft.updates = value)), t("settings.updates"))),
-        field(t("settings.feedback"), h("button.button", { onclick: () => void api.appVersion().then((version) => api.openSite(`?v=${version}#feedback`)) }, t("settings.feedbackGo"))),
-        h(
-          "div.field",
-          h("div.label", h("span", t("settings.device")), speedNote),
-          h(
-            "div",
-            { style: { display: "flex", gap: "8px", alignItems: "center", flexWrap: "wrap", justifyContent: "flex-end" } },
+    const sections: [string, (HTMLElement | null)[]][] = [
+      [t("settings.folders"), [h("p", t("settings.folders.body")), folders, h("div", addFolders), h("h3", t("settings.skip")), skipFolders, skipTypes]],
+      [
+        t("settings.reading"),
+        [
+          current && !current.ffmpeg ? h("p.wrong", t("settings.ffmpeg.missing")) : null,
+          h("div.field", h("div.label", h("span", t("settings.ocr")), languages), toggle(settings.ocr, (value) => void save((draft) => (draft.ocr = value)), t("settings.ocr"))),
+          field(t("settings.pause"), toggle(settings.paused, (value) => void save((draft) => (draft.paused = value)), t("settings.pause"))),
+          field(t("settings.power"), toggle(settings.only_on_power, (value) => void save((draft) => (draft.only_on_power = value)), t("settings.power"))),
+          field(
+            t("settings.device"),
             segmented(
               [["auto", t("settings.device.auto")], ["cpu", t("settings.device.cpu")], ["gpu", t("settings.device.gpu")]],
               settings.device,
               (value) => void save((draft) => (draft.device = value)),
             ),
-            measure,
           ),
-        ),
-      ),
-      h(
-        "section.glass",
-        { "data-light": "" },
-        h("h3", t("settings.index")),
-        h("p.note", indexLine),
-        counts && counts.failed > 0
-          ? h("div.field", h("div.label", h("span", t("settings.index.failed", { n: number(counts.failed) }))), h("button.button", { onclick: () => void api.indexRetry().catch(report) }, t("settings.index.retry")))
-          : null,
-        h("div", h("button.button", { onclick: () => void api.indexNow() }, t("settings.index.now"))),
-      ),
-      h(
-        "section.glass",
-        { "data-light": "" },
-        h("h3", t("settings.app")),
-        h("div.field", h("div.label", h("span", t("settings.hotkey"))), hotkeyButton()),
-        field(t("settings.autostart"), toggle(settings.autostart, (value) => void save((draft) => (draft.autostart = value)), t("settings.autostart"))),
-        field(
-          t("settings.theme"),
-          segmented(
-            [["system", t("settings.theme.system")], ["light", t("settings.theme.light")], ["dark", t("settings.theme.dark")]],
-            settings.theme,
-            (value) => void save((draft) => (draft.theme = value)),
+          h("div.field", h("div.label", h("span", t("settings.speed")), speedNote), measure),
+          h(
+            "div.field",
+            h("div.label", h("span", t("settings.index")), h("small", indexLine)),
+            h("button.button", { type: "button", onclick: () => void api.indexNow().catch(report) }, t("settings.index.now")),
           ),
-        ),
-        field(t("settings.accent"), accentPicker()),
-        field(
-          t("settings.language"),
-          segmented(
-            [["auto", t("settings.language.auto")], ["en", "English"], ["vi", "Tiếng Việt"]],
-            settings.language,
-            (value) =>
-              void save((draft) => (draft.language = value)).then(() => {
-                setLanguage(settings.language);
-                location.reload();
-              }),
+          counts && counts.failed > 0
+            ? field(t("settings.index.failed", { n: number(counts.failed) }), h("button.button", { type: "button", onclick: () => void api.indexRetry().catch(report) }, t("settings.index.retry")))
+            : null,
+        ],
+      ],
+      [
+        t("settings.app"),
+        [
+          field(t("settings.hotkey"), hotkeyButton()),
+          field(t("settings.autostart"), toggle(settings.autostart, (value) => void save((draft) => (draft.autostart = value)), t("settings.autostart"))),
+          field(t("settings.updates"), toggle(settings.updates !== false, (value) => void save((draft) => (draft.updates = value)), t("settings.updates"))),
+          field(
+            t("settings.theme"),
+            segmented(
+              [["system", t("settings.theme.system")], ["light", t("settings.theme.light")], ["dark", t("settings.theme.dark")]],
+              settings.theme,
+              (value) => void save((draft) => (draft.theme = value)),
+            ),
           ),
-        ),
-      ),
-      h(
-        "section.glass",
-        { "data-light": "" },
-        h("h3", { style: { display: "flex", gap: "8px", alignItems: "center" } }, icon("shield", 17), t("settings.door")),
-        h("p.note", t("settings.door.body")),
-        field(t("settings.door.enable"), toggle(door.enabled, (value) => void save((draft) => (draft.door.enabled = value), true), t("settings.door.enable"))),
-        doorDetails,
-      ),
-      h("p.note", { style: { margin: "0 4px" } }, t("settings.about", { version: current?.version ?? "" })),
-    );
+          field(
+            t("settings.language"),
+            segmented(
+              [["auto", t("settings.language.auto")], ["en", "English"], ["vi", "Tiếng Việt"]],
+              settings.language,
+              (value) =>
+                void save((draft) => (draft.language = value)).then(() => {
+                  setLanguage(settings.language);
+                  location.reload();
+                }),
+            ),
+          ),
+          field(t("settings.feedback"), h("button.button", { type: "button", onclick: () => void api.appVersion().then((version) => api.openSite(`?v=${version}#feedback`)) }, t("settings.feedbackGo"))),
+        ],
+      ],
+      [
+        t("settings.door"),
+        [
+          h("p", t("settings.door.body")),
+          field(t("settings.door.enable"), toggle(door.enabled, (value) => void save((draft) => (draft.door.enabled = value), true), t("settings.door.enable"))),
+          ...doorDetails,
+        ],
+      ],
+    ];
+    const places = sections.map(([title, parts]) => h("section", h("h2", title), ...parts));
+    page.replaceChildren(...places, h("p.about", t("settings.about", { version: current?.version ?? "" })));
+    index.replaceChildren(...sections.map(([title], at) => h("button", { type: "button", onclick: () => places[at].scrollIntoView({ behavior: "smooth", block: "start" }) }, title)));
 
     api.ocrLanguages().then(
       (found) => (languages.textContent = t("settings.ocr.body", { languages: found.join(", ") || "—" })),
@@ -256,7 +238,7 @@ export async function mountSettings(container: HTMLElement): Promise<void> {
   };
 
   const hotkeyButton = () => {
-    const button = h("button.button", h("kbd", settings.hotkey));
+    const button = h("button.button", { type: "button" }, settings.hotkey);
     let recording = false;
     button.addEventListener("click", () => {
       if (recording) return;
@@ -281,7 +263,7 @@ export async function mountSettings(container: HTMLElement): Promise<void> {
         recording = false;
         window.removeEventListener("keydown", onKey, true);
         window.removeEventListener("pointerdown", onPointer, true);
-        if (redraw && button.isConnected) button.replaceChildren(h("kbd", settings.hotkey));
+        if (redraw && button.isConnected) button.replaceChildren(settings.hotkey);
       };
       const done = (shortcut: string) => {
         stop(false);
@@ -291,23 +273,6 @@ export async function mountSettings(container: HTMLElement): Promise<void> {
       window.addEventListener("pointerdown", onPointer, true);
     });
     return button;
-  };
-
-  const accentPicker = () => {
-    const colours: [Config["accent"], string][] = [["gold", "#d9a63a"], ["navy", "#3f6bd8"], ["violet", "#8a6bf0"]];
-    const group = h("div.swatches");
-    for (const [name, colour] of colours) {
-      group.append(
-        h("button", {
-          title: name,
-          "aria-label": name,
-          "aria-pressed": String(settings.accent === name),
-          style: { background: colour },
-          onclick: () => void save((draft) => (draft.accent = name), true),
-        }),
-      );
-    }
-    return group;
   };
 
   draw();

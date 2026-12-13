@@ -3,10 +3,9 @@
 
 import * as api from "./api";
 import { Config, Estimate } from "./api";
-import { languageButton } from "./fx";
-import { t } from "./i18n";
+import { locale, t } from "./i18n";
 import { report } from "./results";
-import { bytes, debounce, duration, followPointer, h, icon, number } from "./ui";
+import { bytes, debounce, duration, h, icon, number } from "./ui";
 
 /** What the setup page last listened to; a new visit ends it. */
 let listening: (() => void)[] = [];
@@ -29,12 +28,14 @@ export async function mountSetup(container: HTMLElement, onDone: () => void): Pr
   let measured = false;
 
   const stage = h("div.setup");
-  const language = languageButton();
-  language.classList.add("floating");
-  container.replaceChildren(stage, language);
-  followPointer(stage);
+  const language = h("button.plain.language", { type: "button" }, locale === "vi" ? "English" : "Tiếng Việt");
+  language.addEventListener("click", async () => {
+    await api.setConfig({ ...(await api.getConfig()), language: locale === "vi" ? "en" : "vi" });
+    location.reload();
+  });
+  const way = h("i");
+  container.replaceChildren(h("div.way", way), stage, language);
 
-  const dots = () => h("div.dots", ...[0, 1, 2, 3].map((index) => h(`i${index === step ? ".on" : ""}`)));
   const go = (next: number) => {
     step = next;
     draw();
@@ -100,16 +101,12 @@ export async function mountSetup(container: HTMLElement, onDone: () => void): Pr
 
   const draw = () => {
     estimateLine = null;
+    way.style.width = `${((step + 1) / 4) * 100}%`;
     if (step === 0) {
       stage.replaceChildren(
-        h(
-          "div.step.glass",
-          { "data-light": "" },
-          h("div.orb.glass", icon("effodio", 34)),
-          h("h1", t("setup.welcome")),
-          h("p", t("setup.welcome.body")),
-          h("div.buttons", dots(), h("button.button.primary.large", { onclick: () => go(1) }, t("setup.start"))),
-        ),
+        h("h1", t("setup.welcome")),
+        h("p", t("setup.welcome.body")),
+        h("div.buttons", h("button.button.primary", { type: "button", onclick: () => go(1) }, t("setup.start"))),
       );
       return;
     }
@@ -131,25 +128,15 @@ export async function mountSetup(container: HTMLElement, onDone: () => void): Pr
               : t("setup.model.downloading", { done: "0 MB", total: "865 MB" });
       const meter = h(`div.meter${!modelReady && !progress && !modelError ? ".endless" : ""}`, h("i", { style: { width: `${share * 100}%` } }));
       stage.replaceChildren(
+        h("h1", t("setup.model")),
+        h("p", t("setup.model.body")),
+        meter,
+        h(`p.estimate${modelError ? ".wrong" : ""}`, line),
         h(
-          "div.step.glass",
-          { "data-light": "" },
-          h("div.orb.glass", icon(modelReady ? "check" : "bolt", 32)),
-          h("h1", t("setup.model")),
-          h("p", t("setup.model.body")),
-          meter,
-          h("div.estimate", { style: modelError ? { color: "var(--danger)" } : {} }, line),
-          h(
-            "div.buttons",
-            dots(),
-            h(
-              "div",
-              { style: { display: "flex", gap: "8px" } },
-              modelError ? h("button.button", { onclick: () => { startDownload(); draw(); } }, t("setup.model.retry")) : null,
-              // The folders can be chosen while the model downloads.
-              h("button.button.primary.large", { onclick: () => go(2) }, t("setup.next")),
-            ),
-          ),
+          "div.buttons",
+          // The folders can be chosen while the model downloads.
+          h("button.button.primary", { type: "button", onclick: () => go(2) }, t("setup.next")),
+          modelError ? h("button.button", { type: "button", onclick: () => { startDownload(); draw(); } }, t("setup.model.retry")) : null,
         ),
       );
       return;
@@ -159,9 +146,9 @@ export async function mountSetup(container: HTMLElement, onDone: () => void): Pr
       const add = (name: string, path: string) => {
         const button = h(
           "button.choice",
-          { role: "checkbox", "aria-checked": String(chosen.has(path)) },
-          h("span.check", icon("check", 14)),
-          h("span.text", name, h("small", path)),
+          { type: "button", role: "checkbox", "aria-checked": String(chosen.has(path)) },
+          h("i", icon("check", 18)),
+          h("span", h("b", name), h("small", path)),
         );
         button.addEventListener("click", () => {
           if (chosen.has(path)) chosen.delete(path);
@@ -172,10 +159,10 @@ export async function mountSetup(container: HTMLElement, onDone: () => void): Pr
         });
         choices.append(button);
       };
-      for (const folder of suggestions) add(folder.cloud ? `${folder.name} · OneDrive` : folder.name, folder.path);
+      for (const folder of suggestions) add(folder.cloud ? `${folder.name}, OneDrive` : folder.name, folder.path);
       for (const path of extra) add(path.split(/[\\/]/).pop() || path, path);
-      estimateLine = h("div.estimate");
-      const finish = h("button.button.primary.large", { disabled: chosen.size === 0 }, t("setup.finish"));
+      estimateLine = h("p.estimate");
+      const finish = h("button.button.primary", { type: "button", disabled: chosen.size === 0 }, t("setup.finish"));
       finish.addEventListener("click", async () => {
         finish.disabled = true;
         try {
@@ -186,46 +173,28 @@ export async function mountSetup(container: HTMLElement, onDone: () => void): Pr
           finish.disabled = false;
         }
       });
+      const other = h("button.button", { type: "button" }, t("setup.folders.other"));
+      other.addEventListener("click", async () => {
+        for (const path of await api.pickFolders()) {
+          if (!extra.includes(path) && !suggestions.some((s) => s.path === path)) extra.push(path);
+          chosen.add(path);
+        }
+        draw();
+      });
       stage.replaceChildren(
-        h(
-          "div.step.glass",
-          { "data-light": "" },
-          h("h1", t("setup.folders")),
-          h("p", t("setup.folders.body")),
-          choices,
-          h(
-            "div",
-            h(
-              "button.button",
-              {
-                onclick: async () => {
-                  for (const path of await api.pickFolders()) {
-                    if (!extra.includes(path) && !suggestions.some((s) => s.path === path)) extra.push(path);
-                    chosen.add(path);
-                  }
-                  draw();
-                },
-              },
-              icon("plus", 16),
-              t("setup.folders.other"),
-            ),
-          ),
-          estimateLine,
-          h("div.buttons", dots(), h("div", { style: { display: "flex", gap: "8px" } }, h("button.button.quiet", { onclick: () => go(1) }, t("setup.back")), finish)),
-        ),
+        h("h1", t("setup.folders")),
+        h("p", t("setup.folders.body")),
+        choices,
+        estimateLine,
+        h("div.buttons", finish, other, h("button.plain", { type: "button", onclick: () => go(1) }, t("setup.back"))),
       );
       estimate();
       return;
     }
     stage.replaceChildren(
-      h(
-        "div.step.glass",
-        { "data-light": "" },
-        h("div.orb.glass", icon("check", 34)),
-        h("h1", t("setup.done")),
-        h("p", t("setup.done.body", { hotkey: settings.hotkey })),
-        h("div.buttons", dots(), h("button.button.primary.large", { onclick: onDone }, t("setup.done.open"))),
-      ),
+      h("h1", t("setup.done")),
+      h("p", t("setup.done.body", { hotkey: settings.hotkey })),
+      h("div.buttons", h("button.button.primary", { type: "button", onclick: onDone }, t("setup.done.open"))),
     );
   };
 

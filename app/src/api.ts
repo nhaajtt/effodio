@@ -177,6 +177,8 @@ export const launchTarget = () => invoke<{ view: string | null; query: string | 
 export const ocrLanguages = () => invoke<string[]>("ocr_languages");
 
 const thumbs = new Map<string, Promise<string>>();
+/** The small pictures that are here already, to stand in while a larger one comes. */
+export const small = new Map<string, string>();
 
 /** Explorer's thumbnail of a file, as a URL an <img> can show. */
 export function thumbnail(path: string, side = 256): Promise<string> {
@@ -184,6 +186,7 @@ export function thumbnail(path: string, side = 256): Promise<string> {
   let known = thumbs.get(key);
   if (!known) {
     known = invoke<string>("thumbnail", { path, side }).then(convertFileSrc);
+    if (side === 256) known.then((url) => small.set(path, url), () => {});
     thumbs.set(key, known);
     known.catch(() => thumbs.delete(key));
   }

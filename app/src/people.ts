@@ -2,6 +2,7 @@
 // and get the photos with a face like the one in it.
 
 import * as api from "./api";
+import { empty, heading } from "./albums";
 import { Hit } from "./api";
 import { t } from "./i18n";
 import { report } from "./results";
@@ -26,8 +27,7 @@ interface People {
   unnamed: { photos: number; group: number[]; faces: Face[] }[];
 }
 
-const portrait = (face: Face, size = 56) =>
-  face.crop ? h("img.face", { alt: "", src: api.fileUrl(face.crop), style: { width: `${size}px`, height: `${size}px` } }) : h("span.face", { style: { width: `${size}px`, height: `${size}px` } });
+const portrait = (face: Face) => (face.crop ? h("img.face", { alt: "", src: api.fileUrl(face.crop), draggable: false }) : h("span.face"));
 
 /** Who a card stands for: a named person, or a gathering of unnamed faces. */
 type Who = { person: number } | { group: number[] };
@@ -52,7 +52,7 @@ function mergeable(card: HTMLElement, who: Who, merged: () => void): void {
         document.body.append(ghost);
         card.classList.add("lifted");
       }
-      ghost.style.transform = `translate(${event.clientX - card.offsetWidth / 2}px, ${event.clientY - 40}px) rotate(-3deg)`;
+      ghost.style.transform = `translate(${event.clientX - card.offsetWidth / 2}px, ${event.clientY - 40}px)`;
       const under = (document.elementFromPoint(event.clientX, event.clientY) as HTMLElement | null)?.closest<HTMLElement>(".mergeable") ?? null;
       const next = under && under !== card ? under : null;
       if (next !== over) {
@@ -101,14 +101,14 @@ function nameBox(save: (name: string) => void, value = ""): HTMLElement {
 }
 
 export async function mountPeople(container: HTMLElement, actions: { search(query: string): void; byFace(path: string): void }): Promise<void> {
-  const body = h("div.groups", h("div.empty", h("p", "…")));
-  container.replaceChildren(h("div.view", h("div.heading", h("h2", t("people.title")), h("p", t("people.body"))), body));
+  const body = h("div");
+  container.replaceChildren(h("div.scroll", heading(t("people.title"), t("people.body")), body));
 
   const draw = async () => {
     const settings = await api.getConfig();
     const status = await api.ask<Status>({ op: "faces_status" });
     if (!settings.faces || !status.models) {
-      const turnOn = h("button.button.primary", icon("people", 16), t("people.on"));
+      const turnOn = h("button.button.primary", { type: "button" }, t("people.on"));
       turnOn.addEventListener("click", async () => {
         turnOn.disabled = true;
         turnOn.textContent = t("people.working");
@@ -123,24 +123,24 @@ export async function mountPeople(container: HTMLElement, actions: { search(quer
           turnOn.textContent = t("people.on");
         }
       });
-      body.replaceChildren(h("div.empty", h("div.orb.glass", icon("people", 30)), h("p", t("people.off")), h("p.small", t("people.offBody")), turnOn));
+      body.replaceChildren(h("section.offer", h("h2", t("people.off")), h("p", t("people.offBody")), turnOn));
       return;
     }
     const people = await api.ask<People>({ op: "people" });
-    const sample = h("button.button", icon("image", 16), t("people.sample"));
+    const sample = h("button.button", { type: "button" }, t("people.sample"));
     sample.addEventListener("click", async () => {
       const path = await api.pickExample();
       if (path) actions.byFace(path);
     });
-    const wipe = h("button.button.quiet", icon("trash", 15), t("people.wipe"));
+    const wipe = h("button.plain", { type: "button" }, t("people.wipe"));
     wipe.addEventListener("click", async () => {
       // A second press within a few seconds does it: this can't be undone.
       if (wipe.dataset.armed !== "1") {
         wipe.dataset.armed = "1";
-        wipe.lastChild!.textContent = t("people.wipeSure");
+        wipe.textContent = t("people.wipeSure");
         setTimeout(() => {
           wipe.dataset.armed = "";
-          wipe.lastChild!.textContent = t("people.wipe");
+          wipe.textContent = t("people.wipe");
         }, 4000);
         return;
       }
@@ -148,29 +148,29 @@ export async function mountPeople(container: HTMLElement, actions: { search(quer
       await api.setConfig({ ...(await api.getConfig()), faces: false });
       await draw();
     });
-    const bar = h("div.people-bar", h("span.pill", t("people.progress", { done: status.scanned, total: status.photos })), h("span.grow"), sample, wipe);
-    const parts: HTMLElement[] = [bar, h("p.small.merge-hint", t("people.mergeHint"))];
+    const bar = h("div.people-bar", h("p", t("people.progress", { done: status.scanned, total: status.photos })), h("span.grow"), wipe, sample);
+    const parts: HTMLElement[] = [bar];
     if (people.named.length) {
       parts.push(
         h(
-          "div.group-card.glass",
-          h("header", t("people.named")),
+          "section.crowd",
+          h("h2", t("people.named")),
           h(
-            "div.people",
+            "div.people.named",
             ...people.named.map((person) => {
-              const forget = h("span.remove.icon-button", { title: t("people.forget") }, icon("close", 12));
+              const forget = h("span.remove", { title: t("people.forget") }, icon("close", 15));
               forget.addEventListener("click", (event) => {
                 event.stopPropagation();
                 api.ask({ op: "person_forget", person: person.person }).then(draw, report);
               });
               const name = h("b", person.name);
-              const rename = h("span.rename.icon-button", { title: t("people.rename") }, icon("pencil", 12));
+              const rename = h("span.rename", { title: t("people.rename") }, icon("pencil", 15));
               const card = h(
                 "button.person",
                 { onclick: () => actions.search(`person:"${person.name}"`) },
-                h("div.faces", ...person.faces.slice(0, 3).map((face) => portrait(face))),
+                h("div.faces", ...person.faces.slice(0, 3).map(portrait)),
                 name,
-                h("span", t("people.photos", { n: person.photos })),
+                h("span", t(person.photos === 1 ? "people.photo" : "people.photos", { n: person.photos })),
                 rename,
                 forget,
               );
@@ -191,15 +191,15 @@ export async function mountPeople(container: HTMLElement, actions: { search(quer
     if (people.unnamed.length) {
       parts.push(
         h(
-          "div.group-card.glass",
-          h("header", t("people.unnamed")),
+          "section.crowd",
+          h("header", h("h2", t("people.unnamed")), h("p", t("people.mergeHint"))),
           h(
             "div.people",
             ...people.unnamed.map((group) => {
               const card = h(
                 "div.person",
-                h("div.faces", ...group.faces.slice(0, 3).map((face) => portrait(face))),
-                h("span", t("people.photos", { n: group.photos })),
+                h("div.faces", ...group.faces.slice(0, 3).map(portrait)),
+                h("span", t(group.photos === 1 ? "people.photo" : "people.photos", { n: group.photos })),
                 nameBox((name) => {
                   api.ask<{ spread: number }>({ op: "face_name", face: group.group[0], name, group: group.group }).then((result) => {
                     toast(t("people.spread", { n: result.spread }));
@@ -214,7 +214,7 @@ export async function mountPeople(container: HTMLElement, actions: { search(quer
         ),
       );
     }
-    if (!people.named.length && !people.unnamed.length) parts.push(h("div.empty", h("div.orb.glass", icon("people", 30)), h("p", t("people.none"))));
+    if (!people.named.length && !people.unnamed.length) parts.push(empty(t("people.none")));
     body.replaceChildren(...parts);
   };
 
@@ -236,7 +236,7 @@ export function facesOf(hit: Hit): HTMLElement | null {
     row.replaceChildren(
       ...faces.map((face) => {
         const label = h("span", face.name ?? t("face.who"));
-        const chip = h("button.face-chip.glass", { title: face.name ?? t("face.who") }, portrait(face, 30), label);
+        const chip = h("button.face-chip", { type: "button", title: face.name ?? t("face.who") }, portrait(face), label);
         chip.addEventListener("click", () => {
           const box = nameBox((name) => {
             api.ask<{ spread: number }>({ op: "face_name", face: face.face, name }).then((result) => {

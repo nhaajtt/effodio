@@ -91,5 +91,5 @@ is turned on, from the address given.
 
 ## Typefaces
 
-Geologica (Monokrom, website), Geist and Geist Mono (Vercel), Playpen Sans (TypeTogether) and Departure Mono (Helena Zhang) are used under the
-SIL Open Font License 1.1; the license texts are beside the font files.
+Geologica (Monokrom) is used by the app and the website under the SIL Open Font License 1.1; the license text is beside the
+font files.

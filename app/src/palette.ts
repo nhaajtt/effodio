@@ -2,11 +2,10 @@
 // a search.
 
 import { t } from "./i18n";
-import { fold, h, icon } from "./ui";
+import { fold, h } from "./ui";
 
 export interface Command {
   label: string;
-  icon: string;
   hint?: string;
   run(): void;
 }
@@ -21,7 +20,7 @@ export function togglePalette(commands: () => Command[], search: (words: string)
   }
   const all = commands();
   const input = h("input", { type: "text", placeholder: t("palette.placeholder"), spellcheck: false, autocomplete: "off" });
-  const list = h("div.gcmd-list");
+  const list = h("div.commands");
   let shown: Command[] = [];
   let at = 0;
   const close = () => {
@@ -34,12 +33,12 @@ export function togglePalette(commands: () => Command[], search: (words: string)
     // Typed words that aren't a command's name: look for them in the files.
     if (input.value.trim()) {
       const typed = input.value.trim();
-      shown.push({ label: `${t("palette.search")} “${typed}”`, icon: "search", hint: "↵", run: () => search(typed) });
+      shown.push({ label: `${t("palette.search")} “${typed}”`, hint: "↵", run: () => search(typed) });
     }
     at = Math.min(at, Math.max(0, shown.length - 1));
     list.replaceChildren(
       ...shown.map((command, index) => {
-        const item = h("button.gcmd-item", { "data-selected": String(index === at) }, h("span.gcmd-ico", icon(command.icon, 17)), h("span.gcmd-label", command.label), h("span.gcmd-hint", command.hint ?? ""));
+        const item = h("button", { type: "button", "data-selected": String(index === at) }, command.label, h("span", command.hint ?? ""));
         item.addEventListener("pointermove", () => {
           if (at === index) return;
           at = index;
@@ -74,7 +73,7 @@ export function togglePalette(commands: () => Command[], search: (words: string)
       command.run();
     }
   });
-  const overlay = h("div.gcmd-overlay", h("div.gcmd-content", h("div.gcmd-search", h("span.gcmd-search-ico", icon("search", 17)), input, h("kbd", "esc")), list));
+  const overlay = h("div.veil", h("div.palette", input, list));
   overlay.addEventListener("pointerdown", (event) => {
     if (event.target === overlay) close();
   });

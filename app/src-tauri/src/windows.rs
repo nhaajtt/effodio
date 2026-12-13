@@ -6,18 +6,31 @@ pub(crate) fn panel(app: &AppHandle) -> Option<WebviewWindow> {
     app.get_webview_window("panel")
 }
 
+/// The colour behind a page until it has drawn itself: the page's own ground, so nothing flashes.
+fn ground(app: &AppHandle) -> tauri::window::Color {
+    let dark = match Config::load().theme.as_str() {
+        "dark" => true,
+        "light" => false,
+        _ => app.get_webview_window("panel").and_then(|window| window.theme().ok()) == Some(tauri::Theme::Dark),
+    };
+    if dark {
+        tauri::window::Color(10, 14, 20, 255)
+    } else {
+        tauri::window::Color(231, 234, 237, 255)
+    }
+}
+
 pub(crate) fn build_panel(app: &AppHandle) -> tauri::Result<WebviewWindow> {
     WebviewWindowBuilder::new(app, "panel", WebviewUrl::App("index.html#panel".into()))
         .title("Effodio Search")
         .inner_size(820.0, 560.0)
         .decorations(false)
-        .transparent(true)
         .shadow(true)
         .resizable(false)
         .always_on_top(true)
         .skip_taskbar(true)
         .visible(false)
-        .effects(EffectsBuilder::new().effect(Effect::Acrylic).build())
+        .background_color(ground(app))
         .build()
 }
 
@@ -27,10 +40,9 @@ pub(crate) fn build_main(app: &AppHandle) -> tauri::Result<WebviewWindow> {
         .inner_size(1220.0, 780.0)
         .min_inner_size(860.0, 560.0)
         .decorations(false)
-        .transparent(true)
         .shadow(true)
         .visible(false)
-        .effects(EffectsBuilder::new().effect(Effect::Mica).build())
+        .background_color(ground(app))
         .build()
 }
 

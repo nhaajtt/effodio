@@ -1,22 +1,24 @@
-// The window: the same search with room to look around, plus the map, the duplicates, the saved searches and
-// the settings.
+// The window: one space with your files in it. Asking brings them forward, the map lays them out by meaning, and the
+// other pages are walls of them. The line you type in is the headline until there's something to show.
 
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { mountAsk } from "./ask";
 import * as api from "./api";
-import { IndexState, Kind } from "./api";
-import { mountDuplicates, mountMap } from "./extras";
+import { Hit, IndexState, Kind } from "./api";
+import { mountAlbums, mountThread } from "./albums";
+import { mountAsk } from "./ask";
+import { Field, Point, Tile as Spot } from "./field";
 import { Finder } from "./finder";
-import { t } from "./i18n";
-import { languageButton } from "./fx";
-import { idleView, statusLine } from "./panel";
+import { locale, t } from "./i18n";
+import { mountMap } from "./map";
+import { belongs, sketchPad, timeline } from "./more";
 import { togglePalette } from "./palette";
+import { statusLine } from "./panel";
 import { facesOf, mountPeople } from "./people";
-import { card, Lens, Preview, report } from "./results";
-import { belongs, mountAlbums, mountThread, mountTidy, sketchPad, timeline } from "./more";
+import { asHit, fly, report, Sheet, Tile, tileOf, Wall } from "./results";
 import { mountSettings } from "./settings";
 import { mountSetup } from "./setup";
-import { followPointer, h, icon, number, toast } from "./ui";
+import { mountTidy } from "./tidy";
+import { day, fileName, folderOf, h, icon, number, toast } from "./ui";
 
 type View = "search" | "map" | "duplicates" | "tidy" | "albums" | "people" | "ask" | "thread" | "settings" | "setup";
 
@@ -27,268 +29,243 @@ interface Collection {
   fresh: number;
 }
 
+/** What a page gets to work with. */
+export interface Room {
+  content: HTMLElement;
+  field: Field | null;
+  /** Shows one file beside the page. */
+  look(hit: Hit | null): void;
+  search(query: string): void;
+}
+
 export async function mountWindow(root: HTMLElement): Promise<void> {
   const settings = await api.getConfig();
   let view: View = settings.setup_done ? "search" : "setup";
   let hasFolders = settings.roots.length > 0;
   let kind: Kind | "all" = "all";
   let files: number | null = null;
-  let finder: Finder | null = null;
   let pendingQuery: string | null = null;
-  let threadFrom: api.Hit | null = null;
+  let threadFrom: Hit | null = null;
   let facesOn = !!settings.faces;
   const appWindow = getCurrentWindow();
+  const field = Field.make();
 
-  // The title bar: drag it to move the window, double-click to fill the screen.
-  const input = h("input", { type: "text", placeholder: t("search.placeholder"), spellcheck: false, autocomplete: "off", "aria-label": t("search.placeholder") });
-  const draw = h("button.icon-button.draw", { title: t("sketch.open"), onclick: () => sketchPad((path) => (go("search"), finder?.searchBy(path))) }, icon("pencil", 16));
-  const searchbox = h("div.searchbox.glass", { "data-light": "" }, h("span.spark", icon("spark", 18)), input, draw);
-  const controls = h(
-    "div.window-controls",
-    languageButton(),
-    h("button", { title: "Minimize", onclick: () => void appWindow.minimize() }, icon("minimize", 15)),
-    h("button", { title: "Maximize", onclick: () => void appWindow.toggleMaximize() }, icon("maximize", 13)),
-    h("button.close", { title: t("action.close"), onclick: () => void appWindow.close() }, icon("close", 15)),
-  );
-  const titlebar = h(
-    "div.titlebar",
+  // ---- The bar along the top: the places, and the window's own buttons. Dragging it moves the window.
+  const places: [View, string][] = [["search", t("nav.search")], ["map", t("nav.map")], ["albums", t("nav.albums")], ["people", t("nav.people")], ["ask", t("nav.ask")], ["tidy", t("nav.tidy")]];
+  const links = new Map<View, HTMLElement>(places.map(([name, label]) => [name, h("button", { type: "button", onclick: () => (name === "search" ? home() : go(name)) }, label)]));
+  const gear = h("button", { type: "button", title: t("nav.settings"), "aria-label": t("nav.settings"), onclick: () => go("settings") }, icon("settings", 18));
+  links.set("settings", gear);
+  const news = h("span.news");
+  const bar = h(
+    "header.bar",
     { "data-tauri-drag-region": "" },
-    h("div.brand", { "data-tauri-drag-region": "" }, icon("effodio", 18), "Effodio"),
-    h("div", { "data-tauri-drag-region": "", style: { display: "grid" } }, searchbox),
-    controls,
+    h("div.mark", { "data-tauri-drag-region": "" }, h("img", { src: "/icon.png", alt: "", draggable: false }), "Effodio"),
+    h("nav", { "aria-label": t("nav.places") }, ...places.map(([name]) => links.get(name)!)),
+    h("div.grow", { "data-tauri-drag-region": "" }),
+    news,
+    h(
+      "div.controls",
+      gear,
+      h("button", { type: "button", title: t("window.minimize"), "aria-label": t("window.minimize"), onclick: () => void appWindow.minimize() }, icon("minimize", 18)),
+      h("button", { type: "button", title: t("window.maximize"), "aria-label": t("window.maximize"), onclick: () => void appWindow.toggleMaximize() }, icon("maximize", 18)),
+      h("button.close", { type: "button", title: t("action.close"), "aria-label": t("action.close"), onclick: () => void appWindow.close() }, icon("close", 18)),
+    ),
   );
 
-  const sidebar = h("nav.sidebar");
-  const content = h("main.content.glass");
-  const frame = h("div.window", titlebar, sidebar, content);
-  const sheet = h("div.sheet", frame);
-  root.replaceChildren(sheet);
-  followPointer(root);
-  const navLens = new Lens(sidebar);
+  // ---- The line
+  const input = h("input", { type: "text", placeholder: t("search.headline"), spellcheck: false, autocomplete: "off", "aria-label": t("search.placeholder") });
+  const draw = h("button.tool", { type: "button", title: t("sketch.open"), "aria-label": t("sketch.open"), onclick: () => sketchPad((path) => (show(), finder.searchBy(path))) }, icon("pencil", 22));
+  const wipe = h("button.tool", { type: "button", title: t("action.clear"), "aria-label": t("action.clear"), onclick: () => home() }, icon("close", 22));
+  const line = h("div.line", input, draw, wipe);
 
-  // The sidebar
-  const navItems = new Map<View, HTMLElement>();
-  const navButton = (target: View, iconName: string, label: string) => {
-    const button = h("button.nav-item", { onclick: () => go(target) }, icon(iconName, 18), h("span", label));
-    navItems.set(target, button);
-    return button;
-  };
-  const collectionsBox = h("div", { style: { display: "contents" } });
-  const meter = h("div.meter", h("i"));
-  const statusText = h("span");
-  const currentFile = h("div.current");
-  const pauseButton = h("button.icon-button", { style: { width: "26px", height: "26px" } });
-  pauseButton.addEventListener("click", async () => {
-    const now = await api.getConfig();
-    api.setConfig({ ...now, paused: !now.paused }).catch(report);
-  });
-  const indexCard = h("div.index-card.glass", h("div.line", statusText, pauseButton), meter, currentFile);
-  sidebar.append(
-    navButton("search", "search", t("nav.search")),
-    navButton("map", "map", t("nav.map")),
-    navButton("ask", "ask", t("nav.ask")),
-    navButton("albums", "album", t("nav.albums")),
-    navButton("people", "people", t("nav.people")),
-    navButton("tidy", "tidy", t("nav.tidy")),
-    navButton("duplicates", "copies", t("nav.duplicates")),
-    h("div.group", t("nav.collections")),
-    collectionsBox,
-    h("div.spacer"),
-    indexCard,
-    navButton("settings", "settings", t("nav.settings")),
+  // ---- The search: before anything is typed…
+  const kept = h("div.kept");
+  const status = h("div.status");
+  const tries = (["example.1", "example.2", "example.3", "example.4"] as const).map((key) => h("button", { type: "button", onclick: () => search(t(key)) }, t(key)));
+  const opening = h(
+    "section.opening",
+    h("p.second", { "aria-hidden": "true" }, t("search.headline2")),
+    h("p.lede", t("search.empty.body")),
+    hasFolders ? h("div.tries", ...tries) : h("button.button.primary", { type: "button", onclick: () => go("settings") }, t("search.empty.choose")),
+    kept,
   );
+  const front = h("button.front", { type: "button", hidden: true });
 
-  // A saved search keeps watch: after files are read, it says how many new ones it finds.
-  const loadCollections = async (announce = false) => {
-    try {
-      const { collections } = await api.ask<{ collections: Collection[] }>({ op: "collections", fresh: true });
-      if (announce) for (const one of collections) if (one.fresh > 0) toast(t("watch.new", { n: one.fresh, name: one.name }));
-      if (!collections.length) {
-        collectionsBox.replaceChildren(h("div.hint", t("collections.none")));
-        return;
-      }
-      collectionsBox.replaceChildren(
-        ...collections.map((collection) => {
-          const remove = h("span.remove.icon-button", { title: t("collections.remove"), style: { width: "24px", height: "24px" } }, icon("close", 12));
-          remove.addEventListener("click", (event) => {
-            event.stopPropagation();
-            api.ask({ op: "collection_remove", collection: collection.id }).then(() => loadCollections(), report);
-          });
-          return h(
-            "button.nav-item",
-            {
-              title: collection.query,
-              onclick: () => {
-                search(collection.query);
-                if (collection.fresh) void api.ask({ op: "collection_seen", collection: collection.id }).then(() => loadCollections());
-              },
-            },
-            icon("bookmark", 17),
-            h("span", collection.name),
-            collection.fresh ? h("b.fresh", String(collection.fresh)) : null,
-            remove,
-          );
-        }),
-      );
-    } catch {
-      /* the helper isn't up yet */
-    }
-  };
-
-  const showIndex = (state: IndexState) => {
-    const line = statusLine(state, files);
-    statusText.textContent = line.text;
-    const reading = state.running && (state.phase === "reading" || state.phase === "deepening") && state.total > 0;
-    meter.classList.toggle("endless", state.running && !reading);
-    (meter.firstElementChild as HTMLElement).style.width = reading ? `${(state.done / state.total) * 100}%` : state.running ? "" : "0";
-    meter.style.visibility = state.running ? "visible" : "hidden";
-    currentFile.textContent = state.running && state.current ? state.current : state.failed > 0 ? t("status.failed", { n: number(state.failed) }) : "";
-    currentFile.style.display = currentFile.textContent ? "" : "none";
-    pauseButton.replaceChildren(icon(state.paused ? "play" : "pause", 14));
-    pauseButton.title = state.paused ? t("status.paused") : t("settings.pause");
-  };
-  const refresh = async () => {
-    try {
-      const now = await api.status();
-      files = now.counts.files;
-      showIndex(now.index_state);
-    } catch {
-      /* the helper isn't up yet */
-    }
-  };
-
-  // The views
-  const mountSearch = () => {
-    const pills = h("div", { style: { display: "flex", gap: "6px", flexWrap: "wrap" } });
-    const kinds: (Kind | "all")[] = ["all", "image", "screenshot", "pdf", "doc", "audio", "video"];
-    for (const option of kinds) {
-      const pill = h("button.pill", { "aria-pressed": String(option === kind) }, option === "all" ? null : icon(option, 14), t(`kind.${option}`));
-      pill.addEventListener("click", () => {
-        kind = option;
-        for (const other of pills.children) other.setAttribute("aria-pressed", "false");
-        pill.setAttribute("aria-pressed", "true");
-        void finder?.run(false);
-      });
-      pills.append(pill);
-    }
-    const meta = h("span.meta");
-    const save = h("button.button.quiet", { hidden: true }, icon("bookmark", 15), t("action.save"));
-    save.addEventListener("click", () => {
-      const query = finder?.query.trim();
-      if (!query) return;
-      api.ask({ op: "collection_add", name: query, q: query }).then(() => loadCollections(), report);
-    });
-    const filters = h("div.filters", { style: { padding: "0 14px 8px" } });
-    const grid = h("div.grid", { role: "listbox", "aria-label": t("search.list") });
-    const previewPane = h("div.preview");
-    const preview = new Preview(previewPane, {
-      similar: (hit) => finder?.similarTo(hit),
-      thread: (hit) => {
-        threadFrom = hit;
-        go("thread");
-      },
-      more: facesOf,
-    });
-    const insight = h("div.insight");
-    const main = h("div.view", { style: { gridTemplateRows: "auto auto auto minmax(0, 1fr)" } }, h("div.toolbar", pills, h("span.grow"), meta, save), filters, insight, grid);
-    content.replaceChildren(main, previewPane);
-    finder?.dispose();
-    finder = new Finder({
-      searchbox,
-      input,
-      filters,
-      results: grid,
-      preview,
-      make: card,
-      columns: () => Math.max(1, getComputedStyle(grid).gridTemplateColumns.split(" ").length),
-      limit: 120,
-      idle: () => idleView((query) => finder?.setQuery(query), hasFolders),
-      suffix: () => (kind === "all" ? "" : `kind:${kind === "image" ? "photo" : kind}`),
-      onChange: (result, selected) => {
-        content.classList.toggle("with-preview", !!selected);
-        if (result) meta.textContent = `${t("search.results", { n: number(result.hits.length) })} · ${t("search.ms", { ms: Math.round(result.ms) })}`;
-        else if (!selected) meta.textContent = "";
-        save.hidden = !finder?.query.trim();
-        if (result || !selected) {
-          // When the results fall across months, the months; for a search by example, the folder it belongs in.
-          const months = timeline(result, (after, before) => {
-            const words = (finder?.query ?? "").replace(/\b(after|before|since|sau|truoc):\S+/gi, "").trim();
-            finder?.setQuery(`${words} after:${after} before:${before}`.trim());
-          });
-          const home = finder?.example && !finder.faces ? belongs(result) : null;
-          // A picture to search by can be read two ways: what it looks like, or whose face is in it.
-          const sample = finder?.example;
-          const turn =
-            sample && facesOn
-              ? h("button.belongs.glass", { onclick: () => finder?.searchBy(sample, !finder.faces) }, icon(finder?.faces ? "similar" : "people", 15), h("b", t(finder?.faces ? "face.looks" : "face.find")))
-              : null;
-          insight.replaceChildren(...[turn, home, months].filter((part): part is HTMLElement => !!part));
-        }
-      },
-    });
-    if (pendingQuery !== null) {
-      finder.setQuery(pendingQuery);
-      pendingQuery = null;
-    } else if (input.value) {
+  // ---- …and once it is
+  const kinds = (["all", "image", "screenshot", "pdf", "doc", "audio", "video"] as const).map((option) => {
+    const button = h("button", { type: "button", "aria-pressed": String(option === kind) }, t(`kind.${option}`));
+    button.addEventListener("click", () => {
+      kind = option;
+      for (const other of kinds) other.setAttribute("aria-pressed", String(other === button));
       void finder.run(false);
+      input.focus();
+    });
+    return button;
+  });
+  const meta = h("span.meta");
+  const keep = h("button.plain", { type: "button" }, t("action.save"));
+  keep.addEventListener("click", () => {
+    const query = finder.query.trim();
+    if (query) api.ask({ op: "collection_add", name: query, q: query }).then(() => (toast(t("collections.kept")), loadCollections()), report);
+  });
+  const filters = h("div.filters");
+  const insight = h("div.insight");
+  const nothing = h("div.nothing", h("h2", t("search.nothing")), h("p", t("search.nothingHint")));
+  const wall = new Wall({ hero: true, height: (row, width) => Math.max(120, Math.min(300, width * 0.24) * [1, 0.86, 0.72, 0.6][Math.min(row, 3)]) });
+  wall.element.setAttribute("role", "listbox");
+  wall.element.setAttribute("aria-label", t("search.list"));
+  const scroller = h("div.scroll", insight, wall.element, nothing);
+  const found = h("section.found", h("div.sorts", h("div.kinds", ...kinds), h("span.grow"), filters, meta, keep), scroller);
+
+  const content = h("main.page");
+  const aside = h("aside.sheet", { "aria-label": t("sheet.label") });
+  const frame = h("div.window", bar, line, opening, front, found, content, aside, status);
+  if (field) frame.prepend(field.canvas);
+  root.replaceChildren(frame);
+
+  const sheet = new Sheet(aside, {
+    similar: (hit) => (show(), finder.similarTo(hit)),
+    thread: (hit) => {
+      threadFrom = hit;
+      go("thread");
+    },
+    more: facesOf,
+    close: () => look(null),
+  });
+  /** One file beside the page, or none. */
+  const look = (hit: Hit | null) => {
+    frame.classList.toggle("looking", !!hit);
+    if (field) {
+      field.focus = hit && view === "map" ? (field.get(hit.file) ?? null) : null;
+      field.arrange(view === "map" ? "map" : atHome() ? "home" : "away", hit ? aside.offsetWidth : 0);
+      field.nudge();
     }
-    finder.focus();
+    if (hit) sheet.show(hit, "");
+    else sheet.clear();
   };
 
-  const go = (next: View) => {
-    view = next;
-    const setup = view === "setup";
-    sidebar.style.display = setup ? "none" : "";
-    titlebar.style.gridTemplateColumns = setup ? "228px minmax(0, 1fr) auto" : "";
-    searchbox.style.visibility = setup ? "hidden" : "";
-    content.style.gridColumn = setup ? "1 / -1" : "";
-    content.style.margin = setup ? "0 10px 10px" : "";
-    content.classList.remove("with-preview");
-    for (const [name, item] of navItems) item.setAttribute("aria-current", String(name === view));
-    navLens.moveTo(navItems.get(view) ?? null, false);
-    if (view !== "search") {
-      finder?.dispose();
-      finder = null;
+  // ---- Between the headline and the results
+  let asked = false;
+  const atHome = () => view === "search" && !asked;
+  let tiles: Tile[] = [];
+  /** The search page, as the headline or as results. */
+  const stand = (asking: boolean) => {
+    const was = asked;
+    asked = asking;
+    frame.dataset.view = view === "search" ? (asking ? "found" : "home") : view;
+    if (!field) return;
+    if (was && !asking) {
+      const places = new Map<number, DOMRect>();
+      for (const tile of tiles) if (!tile.element.hidden) places.set(tile.file, tile.shot.getBoundingClientRect());
+      field.back(places);
+      tiles = [];
     }
-    // Left in the search box, the focus would come back to it with the window and pull the view back to the search.
-    if (view !== "search") input.blur();
+    if (view === "search") field.arrange(asking ? "away" : "home");
+  };
+
+  const finder: Finder = new Finder({
+    searchbox: line,
+    input,
+    filters,
+    results: wall.element,
+    sheet,
+    render: (hits) => {
+      const before = new Map<number, DOMRect>();
+      for (const tile of tiles) if (tile.element.isConnected && !tile.element.hidden) before.set(tile.file, tile.shot.getBoundingClientRect());
+      const known = new Map(tiles.map((tile) => [tile.element.dataset.key, tile]));
+      tiles = hits.map((hit, index) => {
+        const key = `${hit.file} ${hit.segment} ${hit.excerpt ?? ""}`;
+        const tile = known.get(key) ?? tileOf(hit, { side: index < 12 ? 512 : 256 });
+        tile.element.dataset.key = key;
+        return tile;
+      });
+      frame.classList.toggle("looking", hits.length > 0);
+      stand(true);
+      nothing.hidden = hits.length > 0;
+      const strong = hits.filter((hit) => hit.strong).length;
+      wall.set(tiles, strong ? { at: strong, text: t("search.weaker") } : null);
+      scroller.scrollTop = 0;
+      fly(tiles, (file) => before.get(file) ?? field?.take(file) ?? null);
+      return tiles;
+    },
+    step: (index, key) => wall.step(index, key),
+    limit: 120,
+    idle: () => {
+      look(null);
+      stand(false);
+    },
+    suffix: () => (kind === "all" ? "" : `kind:${kind === "image" ? "photo" : kind}`),
+    onChange: (result, selected) => {
+      if (result) meta.textContent = t("search.found", { n: number(result.hits.length), ms: Math.max(1, Math.round(result.ms)) });
+      keep.hidden = !finder?.query.trim();
+      if (!result && selected) return;
+      // When the results fall across months, the months; for a search by example, the folder it belongs in.
+      const months = timeline(result, (after, until) => {
+        const words = finder.query.replace(/\b(after|before|since|sau|truoc):\S+/gi, "").trim();
+        finder.setQuery(`${words} after:${after} before:${until}`.trim());
+      });
+      const sample = finder?.example;
+      // A picture to search by can be read two ways: what it looks like, or whose face is in it.
+      const turn = sample && facesOn ? h("button.button", { type: "button", onclick: () => finder.searchBy(sample, !finder.faces) }, t(finder.faces ? "face.looks" : "face.find")) : null;
+      insight.replaceChildren(...[turn, sample && !finder.faces ? belongs(result) : null, months].filter((part): part is HTMLElement => !!part));
+    },
+  });
+
+  // ---- The places
+  const go = (next: View) => {
+    // Duplicates are a part of tidying up.
+    const before = view;
+    view = next;
+    if (field) field.words = view === "setup" ? 0.6 : 0.415;
+    for (const [name, link] of links) link.toggleAttribute("aria-current", name === (view === "duplicates" ? "tidy" : view === "thread" ? "search" : view));
+    look(null);
+    content.replaceChildren();
+    content.className = `page ${view}`;
+    if (view !== "search") {
+      input.blur();
+      if (field) {
+        if (before === "search" && asked) field.back(new Map(tiles.map((tile) => [tile.file, tile.shot.getBoundingClientRect()])));
+        field.labels = [];
+        field.arrange(view === "map" ? "map" : view === "setup" ? "home" : "away");
+      }
+      frame.dataset.view = view;
+    }
+    const room: Room = { content, field, look, search };
     switch (view) {
       case "search":
-        mountSearch();
+        tiles = [];
+        asked = false;
+        if (pendingQuery) finder.setQuery(pendingQuery);
+        else if (pendingQuery === null && (finder.query || finder.example || finder.likeness)) void finder.run(false);
+        else finder.showIdle();
+        pendingQuery = null;
+        finder.focus();
         break;
       case "map":
-        void mountMap(content, (point) => {
-          pendingQuery = "";
-          go("search");
-          // What's like the file that was picked.
-          void api.similar(point.file, "", 1).then(() => finder?.similarTo({ file: point.file, path: point.path } as api.Hit), report);
-        });
-        break;
-      case "duplicates":
-        void mountDuplicates(content);
+        void ready.then(() => (view === "map" ? mountMap(room) : undefined));
         break;
       case "people":
         void mountPeople(content, {
           search,
           byFace: (path) => {
             facesOn = true;
-            pendingQuery = "";
-            go("search");
-            finder?.searchBy(path, true);
+            show();
+            finder.searchBy(path, true);
           },
         });
         break;
       case "ask":
-        void mountAsk(content);
+        void mountAsk(room);
         break;
       case "tidy":
-        void mountTidy(content);
+      case "duplicates":
+        void mountTidy(room, view === "duplicates");
         break;
       case "albums":
-        void mountAlbums(content);
+        void mountAlbums(room);
         break;
       case "thread":
-        if (threadFrom) void mountThread(content, threadFrom, () => go("search"));
+        if (threadFrom) void mountThread(room, threadFrom, () => go("search"));
         break;
       case "settings":
         void mountSettings(content);
@@ -301,48 +278,172 @@ export async function mountWindow(root: HTMLElement): Promise<void> {
         break;
     }
   };
-
+  /** The search page, whatever is on it. */
+  const show = () => {
+    if (view === "search") return;
+    pendingQuery = "";
+    go("search");
+  };
+  const home = () => {
+    show();
+    finder.clear();
+    finder.focus();
+  };
   const search = (query: string) => {
-    if (view === "search" && finder) {
-      finder.setQuery(query);
-      finder.focus();
-    } else {
+    if (view !== "search") {
       pendingQuery = query;
       go("search");
+    } else finder.setQuery(query);
+    finder.focus();
+  };
+
+  // ---- The files in the space
+  let points: Point[] = [];
+  let pending = 0;
+  const waiting = () => view === "setup" || pending > 0;
+  const fill = async () => {
+    const answer = await api.ask<{ points: Point[]; links?: [number, number, number][] }>({ op: "map", limit: 4000 });
+    points = answer.points;
+    field?.load(points, answer.links ?? []);
+    field?.expect(waiting());
+  };
+  const ready = fill().catch(() => {
+    if (points.length) return;
+    field?.load([], []);
+    field?.expect(waiting());
+  });
+  const frontName = (tile: Spot | null) => {
+    front.hidden = !tile;
+    if (!tile) return;
+    const [x, y, , height] = tile.now;
+    front.style.transform = `translate(${Math.round(x - front.offsetWidth / 2)}px, ${Math.round(y + height / 2 + 12)}px)`;
+    if (front.dataset.file === String(tile.file)) return;
+    front.dataset.file = String(tile.file);
+    front.replaceChildren(h("b", fileName(tile.path)), h("small", day(tile.modified)));
+  };
+  const tip = h("div.tip", { hidden: true });
+  frame.append(tip);
+  if (field) {
+    field.onFront = frontName;
+    field.onPick = (tile) => look(tile ? asHit(tile) : null);
+    front.addEventListener("click", () => {
+      const tile = points.find((point) => String(point.file) === front.dataset.file);
+      if (tile) look(asHit(tile));
+    });
+    field.onHover = (tile) => {
+      tip.hidden = !tile || (atHome() && front.dataset.file === String(tile.file));
+      if (tile && !tip.hidden) tip.replaceChildren(h("b", fileName(tile.path)), h("small", atHome() ? day(tile.modified) : folderOf(tile.path)));
+    };
+    field.canvas.addEventListener("pointermove", (event) => {
+      tip.style.transform = `translate(${Math.min(event.clientX + 16, innerWidth - tip.offsetWidth - 12)}px, ${Math.min(event.clientY + 18, innerHeight - tip.offsetHeight - 12)}px)`;
+    });
+  }
+
+  // ---- What's being read, at the foot
+  const pause = h("button.plain", { type: "button" });
+  pause.addEventListener("click", async () => {
+    const now = await api.getConfig();
+    api.setConfig({ ...now, paused: !now.paused }).catch(report);
+  });
+  const words = h("span");
+  const current = h("span.current");
+  const meter = h("i");
+  status.append(h("div.meter", meter), words, pause, current);
+  let filled = 0;
+  const showIndex = (state: IndexState) => {
+    const now = statusLine(state, files);
+    words.textContent = now.text;
+    const reading = state.running && state.total > 0 && (state.phase === "reading" || state.phase === "deepening");
+    status.classList.toggle("reading", state.running);
+    pending = state.running && state.phase === "reading" ? state.total - state.done : 0;
+    field?.expect(waiting());
+    status.classList.toggle("searching", state.running && !reading);
+    meter.style.width = reading ? `${(state.done / state.total) * 100}%` : "";
+    current.textContent = state.running && state.current ? fileName(state.current) : state.failed > 0 ? t("status.failed", { n: number(state.failed) }) : "";
+    pause.hidden = !state.running && !state.paused;
+    pause.textContent = state.paused ? t("status.go") : t("status.pause");
+    // While files are read, the space fills with them.
+    if (reading && state.done !== filled && performance.now() - lastFill > 9000) {
+      filled = state.done;
+      lastFill = performance.now();
+      void fill().catch(() => {});
+    }
+  };
+  let lastFill = 0;
+  const refresh = async () => {
+    try {
+      const now = await api.status();
+      files = now.counts.files;
+      showIndex(now.index_state);
+    } catch {
+      /* the helper isn't up yet */
     }
   };
 
-  // Typing in the box from any view goes to the search.
-  input.addEventListener("focus", () => {
-    if (view !== "search" && view !== "setup") {
-      pendingQuery = input.value;
-      go("search");
+  // A saved search keeps watch: after files are read, it says how many new ones it finds.
+  const loadCollections = async (announce = false) => {
+    try {
+      const { collections } = await api.ask<{ collections: Collection[] }>({ op: "collections", fresh: true });
+      if (announce) for (const one of collections) if (one.fresh > 0) toast(t("watch.new", { n: one.fresh, name: one.name }));
+      kept.replaceChildren(
+        ...(collections.length ? [h("h2", t("nav.collections"))] : []),
+        ...collections.map((one) => {
+          const open = h("button", { type: "button", title: one.query }, one.name, one.fresh ? h("i", t("collections.fresh", { n: one.fresh })) : null);
+          open.addEventListener("click", () => {
+            search(one.query);
+            if (one.fresh) void api.ask({ op: "collection_seen", collection: one.id }).then(() => loadCollections());
+          });
+          const remove = h("button.remove", { type: "button", title: t("collections.remove"), "aria-label": `${t("collections.remove")} ${one.name}` }, icon("close", 14));
+          remove.addEventListener("click", () => api.ask({ op: "collection_remove", collection: one.id }).then(() => loadCollections(), report));
+          return h("div", open, remove);
+        }),
+      );
+    } catch {
+      /* the helper isn't up yet */
     }
-  });
+  };
+
+  // ---- The keyboard
   window.addEventListener("keydown", (event) => {
-    if (view === "setup") return;
+    if (view === "setup" || event.defaultPrevented) return;
+    const typing = event.target instanceof HTMLInputElement || event.target instanceof HTMLTextAreaElement;
     if (event.ctrlKey && event.key === "k") {
       event.preventDefault();
-      const places: [View, string][] = [["search", "search"], ["ask", "ask"], ["albums", "album"], ["people", "people"], ["map", "map"], ["tidy", "tidy"], ["duplicates", "copies"], ["settings", "settings"]];
       togglePalette(
         () => [
-          ...places.map(([place, symbol]) => ({ label: t(`nav.${place}` as "nav.search"), icon: symbol, hint: t("palette.go"), run: () => go(place) })),
-          { label: t("sketch.open"), icon: "pencil", run: () => draw.click() },
-          { label: t("palette.index"), icon: "bolt", run: () => void api.indexNow().catch(report) },
-          { label: t("palette.language"), icon: "spark", run: () => controls.querySelector<HTMLElement>(".lang")?.click() },
+          ...places.map(([place, label]) => ({ label, run: () => (place === "search" ? home() : go(place)) })),
+          { label: t("nav.duplicates"), run: () => go("duplicates") },
+          { label: t("nav.settings"), hint: "Ctrl ,", run: () => go("settings") },
+          { label: t("sketch.open"), run: () => draw.click() },
+          { label: t("palette.index"), run: () => void api.indexNow().catch(report) },
+          { label: t("palette.language"), run: () => void api.getConfig().then((now) => api.setConfig({ ...now, language: locale === "vi" ? "en" : "vi" })).then(() => location.reload(), report) },
         ],
         search,
       );
     } else if (event.ctrlKey && (event.key === "f" || event.key === "l")) {
       event.preventDefault();
-      input.focus();
-      input.select();
+      show();
+      finder.focus();
     } else if (event.ctrlKey && event.key === ",") {
       event.preventDefault();
       go("settings");
+    } else if (event.key === "Escape" && frame.classList.contains("looking") && view !== "search") {
+      look(null);
+    } else if (!typing && !event.ctrlKey && !event.altKey && !event.metaKey && event.key.length === 1 && event.key !== " ") {
+      // Typing anywhere is asking.
+      if (document.querySelector(".lightbox, .veil")) return;
+      event.preventDefault();
+      pendingQuery = "";
+      if (view !== "search") go("search");
+      finder.clear();
+      input.focus();
+      input.value = event.key;
+      void finder.run(true);
+    } else if (atHome() && !input.value && (event.key === "ArrowDown" || event.key === "ArrowUp")) {
+      field?.roll(event.key === "ArrowDown" ? 1 : -1);
     }
   });
-  titlebar.addEventListener("dblclick", (event) => {
+  bar.addEventListener("dblclick", (event) => {
     if ((event.target as HTMLElement).hasAttribute("data-tauri-drag-region")) void appWindow.toggleMaximize();
   });
 
@@ -350,14 +451,16 @@ export async function mountWindow(root: HTMLElement): Promise<void> {
   api.on("index-finished", () => {
     void refresh();
     void loadCollections(true);
-    if (view === "search" && finder && (finder.query || finder.example)) void finder.run(false);
+    void fill().catch(() => {});
+    if (view === "search" && (finder.query || finder.example)) void finder.run(false);
   });
   api.on<api.Config>("config", (next) => {
     hasFolders = next.roots.length > 0;
     facesOn = !!next.faces;
+    requestAnimationFrame(() => field?.colours());
   });
   api.on<{ view: View | null; query: string | null }>("navigate", (target) => {
-    if (target.query !== null && target.query !== undefined) search(target.query);
+    if (target.query) search(target.query);
     else if (target.view) go(target.view);
   });
 
@@ -369,12 +472,10 @@ export async function mountWindow(root: HTMLElement): Promise<void> {
   });
   void refresh();
   void loadCollections();
-  // A newer version: a line above the index card that opens the website's install section.
+  // A newer version: a word in the bar that opens the website's install section.
   if (settings.updates !== false) {
     api.ask<{ newer: boolean; latest: string }>({ op: "update_check" }).then((found) => {
-      if (!found.newer) return;
-      indexCard.before(h("button.nav-item.update", { onclick: () => void api.openSite("#install").catch(report) }, icon("drop", 17), h("span", t("update.there", { v: found.latest }))));
+      if (found.newer) news.append(h("button", { type: "button", onclick: () => void api.openSite("#install").catch(report) }, t("update.there", { v: found.latest })));
     }, () => {});
   }
-  requestAnimationFrame(() => navLens.moveTo(navItems.get(view) ?? null, false));
 }

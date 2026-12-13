@@ -11,6 +11,7 @@ use effodio_core::indexer::query_prompt;
 use effodio_core::kinds::FileKind;
 use effodio_core::query::{self, Query};
 use effodio_core::readers::{images, media, Picture};
+use effodio_core::rusqlite::OptionalExtension as _;
 use effodio_core::search::{Searcher, Settings};
 use effodio_core::store::Store;
 use effodio_embed::{Device, Embedder};
@@ -315,9 +316,22 @@ impl Session {
                 self.refresh()?;
                 let (points, links) = self.searcher.chart(request["limit"].as_u64().unwrap_or(4000) as usize)?;
                 let mut out = Vec::with_capacity(points.len());
+                // Writing has no picture: how it begins stands for it.
+                let mut begins = self
+                    .searcher
+                    .store
+                    .db
+                    .prepare("SELECT substr(excerpt, 1, 360) FROM segments WHERE file = ?1 AND kind = 'chunk' ORDER BY id LIMIT 1")?;
                 for (id, x, y) in points {
                     if let Some(row) = self.searcher.store.file(id)? {
-                        out.push(json!({"file": id, "x": x, "y": y, "kind": row.kind, "path": row.path}));
+                        let words: Option<String> = match row.kind.as_str() {
+                            "doc" | "audio" => begins.query_row([id], |row| row.get(0)).optional()?.flatten(),
+                            _ => None,
+                        };
+                        out.push(json!({
+                            "file": id, "x": x, "y": y, "kind": row.kind, "path": row.path,
+                            "size": row.size, "modified": row.modified, "info": row.info, "words": words,
+                        }));
                     }
                 }
                 let links: Vec<Value> = links.iter().map(|(a, b, strength)| json!([a, b, strength])).collect();

@@ -1,0 +1,48 @@
+/* The panel that opens over whatever you're doing: the same line, a list, and the sheet beside it. */
+
+.panel { position: fixed; inset: 0; display: grid; grid-template: 88px minmax(0, 1fr) 44px / minmax(0, 1fr) 0; background: var(--ground); overflow: hidden; }
+.panel[data-view="found"] { grid-template-columns: minmax(0, 1fr) 318px; }
+.panel .line { position: relative; left: auto; top: auto; grid-area: 1 / 1 / 2 / 3; width: auto; height: auto; padding: 0 28px; background: var(--paper); font-size: 30px; letter-spacing: -.035em; transition: none; }
+.panel .example { display: flex; align-items: center; gap: 10px; height: 48px; margin-right: 12px; background: var(--ground); font-size: 14px; font-weight: 480; letter-spacing: 0; }
+.panel .example span { max-width: 140px; }
+.panel .opening { display: none; grid-area: 2 / 1 / 3 / 3; padding: 34px 28px; }
+.panel[data-view="home"] .opening { display: block; }
+.panel .opening p { max-width: 30em; font-size: 17px; }
+.panel .tries { margin-top: 22px; }
+.panel .tries button { font-size: 21px; font-weight: 520; letter-spacing: -.025em; padding: 5px 0; }
+.panel .found { grid-area: 2 / 1 / 3 / 2; min-height: 0; flex-direction: column; }
+.panel:is([data-view="found"], [data-view="nothing"]) .found { display: flex; }
+.panel .filters { padding: 10px 28px 0; }
+.panel .filters:empty { display: none; }
+.panel .list { flex: 1; min-height: 0; overflow: hidden auto; padding: 8px 0; }
+.panel .nothing { padding: 30px 28px; }
+.panel .nothing h2 { font-size: 30px; }
+.panel .split { padding: 16px 28px 8px; font-size: 14px; letter-spacing: -.01em; }
+.row { display: flex; align-items: center; gap: 14px; padding: 7px 18px 7px 28px; }
+.row .shot { color: var(--ink); width: 62px; height: 46px; flex: none; outline: 0; }
+.row .shot.words { display: grid; place-items: center; padding: 0; }
+.row .shot.words p { font-size: 14px; font-weight: 560; -webkit-line-clamp: 1; }
+.row .shot.audio { color: var(--ground); }
+.row .shot.audio b { margin: 0; font-size: 17px; letter-spacing: -.03em; }
+.row .caption { flex: 1; min-width: 0; padding: 0; }
+.row .caption b { font-size: 14.5px; }
+.row .where { font-size: 12.5px; color: var(--soft); white-space: nowrap; }
+.row:hover { background: var(--blank); }
+.row[aria-selected="true"] { background: var(--blue); color: var(--on-blue); }
+.row[aria-selected="true"] :is(small, .where) { color: inherit; opacity: .85; }
+.row[aria-selected="true"] mark { background: none; font-weight: 600; text-decoration: underline; text-underline-offset: 2px; }
+.panel > .sheet { grid-area: 2 / 2 / 3 / 3; display: none; padding: 0 20px 20px; }
+.panel[data-view="found"] > .sheet { display: block; }
+.panel .sheet .stage { margin: 0 -20px 14px; max-height: 200px; min-height: 96px; }
+.panel .sheet .stage.audio b { font-size: 48px; }
+.panel .sheet h2 { font-size: 17px; }
+.panel .sheet .button.primary { min-height: 40px; margin-top: 12px; font-size: 14.5px; }
+.panel .sheet .quote { max-height: 150px; font-size: 13.5px; }
+.panel footer { grid-area: 3 / 1 / 4 / 3; display: flex; align-items: center; justify-content: space-between; gap: 20px; padding: 0 28px; background: var(--paper); color: var(--soft); font-size: 12.5px; white-space: nowrap; }
+.panel .status { display: block; overflow: hidden; text-overflow: ellipsis; }
+.panel .status.working { color: var(--link); }
+.hints { display: flex; gap: 16px; }
+kbd { margin-right: 5px; padding: 1px 6px 2px; background: var(--ground); color: var(--ink); font: inherit; }
+.panel .sheet .stage.doc { display: none; }
+.panel .sheet .stage.doc ~ h2 { display: block; margin-top: 18px; }
+.panel .sheet .acts .button { padding-inline: 10px; font-size: 13px; white-space: nowrap; }

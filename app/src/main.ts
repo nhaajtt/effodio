@@ -1,7 +1,6 @@
 // One page, two faces: the search panel (`#panel`) and the window (`#main`).
 
 import * as api from "./api";
-import { mountGlints } from "./fx";
 import { setLanguage } from "./i18n";
 import { mountPanel } from "./panel";
 import { applyAppearance } from "./ui";
@@ -11,12 +10,12 @@ async function start(): Promise<void> {
   const root = document.getElementById("app")!;
   const settings = await api.getConfig();
   setLanguage(settings.language);
-  applyAppearance(settings.theme, settings.accent);
+  applyAppearance(settings.theme);
   matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () =>
-    api.getConfig().then((now) => applyAppearance(now.theme, now.accent)),
+    api.getConfig().then((now) => applyAppearance(now.theme)),
   );
   api.on<api.Config>("config", (now) => {
-    applyAppearance(now.theme, now.accent);
+    applyAppearance(now.theme);
     // The other window changed the language: this one follows.
     if (now.language !== settings.language) location.reload();
   });
@@ -24,7 +23,6 @@ async function start(): Promise<void> {
   window.addEventListener("contextmenu", (event) => {
     if (!(event.target instanceof HTMLInputElement || event.target instanceof HTMLTextAreaElement)) event.preventDefault();
   });
-  mountGlints();
   if (location.hash === "#panel") document.documentElement.dataset.face = "panel";
   if (location.hash === "#panel") await mountPanel(root);
   else await mountWindow(root);
