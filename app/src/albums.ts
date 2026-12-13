@@ -30,8 +30,15 @@ export async function mountAlbums(room: Room): Promise<void> {
     body.replaceChildren(empty(t("albums.none")));
     return;
   }
+  // Two groups about the same subject are one album.
+  const byName = new Map<string, (typeof albums)[number]>();
+  for (const album of albums) {
+    const one = album.name && byName.get(album.name.en);
+    if (one) one.files = [...one.files, ...album.files].sort((a, b) => a.modified - b.modified);
+    else byName.set(album.name?.en ?? `#${byName.size}`, album);
+  }
   body.replaceChildren(
-    ...albums.map((album) => {
+    ...[...byName.values()].map((album) => {
       const from = monthYear(album.files[0].modified);
       const to = monthYear(album.files[album.files.length - 1].modified);
       // Most of an album usually sits in one folder: that says more than the subject alone.

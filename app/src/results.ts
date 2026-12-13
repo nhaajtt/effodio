@@ -348,37 +348,47 @@ export interface SheetActions {
 
 export class Sheet {
   private shown = 0;
+  /** The picture that's up, and of which file and page: it stays when another search finds the same one. */
+  private up: { key: string; stage: HTMLElement } | null = null;
   constructor(private container: HTMLElement, private actions: SheetActions) {}
 
   clear(): void {
     this.shown += 1;
+    this.up = null;
     this.container.replaceChildren();
   }
 
   show(hit: Hit, query: string): void {
     const token = ++this.shown;
     const current = () => token === this.shown;
-    const stage = h(`div.stage.${hit.kind}`);
+    const key = `${hit.path}|${hit.loc ?? ""}|${hit.segment_kind}`;
+    const same = this.up?.key === key && hit.kind !== "audio" && hit.kind !== "video" ? this.up.stage : null;
+    const stage = same ?? h(`div.stage.${hit.kind}`);
+    this.up = { key, stage };
     const extra = h("div.extra");
     let media: HTMLMediaElement | null = null;
 
     const picture = (url: string) => {
       const image = h("img", { alt: "" });
-      image.onload = () => current() && stage.replaceChildren(image);
+      image.onload = () => this.up?.stage === stage && stage.replaceChildren(image);
       image.src = url;
     };
-    const fallback = () => void api.thumbnail(hit.path, 768).then((url) => current() && picture(url), () => {});
+    const fallback = () => void api.thumbnail(hit.path, 768).then(picture, () => {});
 
-    if (hit.kind === "image" || hit.kind === "screenshot") {
+    if (same) {
+      // It's up already.
+    } else if (hit.kind === "image" || hit.kind === "screenshot") {
       stage.style.aspectRatio = String(ratioOf(hit));
       stage.classList.add("opens");
       stage.addEventListener("click", () => lightbox(hit, query));
+      const small = api.small.get(hit.path);
+      if (small) stage.style.background = `url("${small}") 50% / cover`;
       picture(api.fileUrl(hit.path));
     } else if (hit.kind === "pdf") {
       stage.style.aspectRatio = "0.95";
       stage.classList.add("opens");
       stage.addEventListener("click", () => lightbox(hit, query));
-      api.pageImage(hit.path, hit.segment_kind === "page" ? (hit.loc ?? 1) : 1, 1100).then((page) => current() && picture(api.fileUrl(page.path)), fallback);
+      api.pageImage(hit.path, hit.segment_kind === "page" ? (hit.loc ?? 1) : 1, 1100).then((page) => picture(api.fileUrl(page.path)), fallback);
     } else if (hit.kind === "video") {
       const video = h("video", { controls: true, preload: "metadata", playsInline: true });
       video.src = `${api.fileUrl(hit.path)}#t=${hit.loc ?? 0}`;

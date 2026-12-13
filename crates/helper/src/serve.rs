@@ -16,7 +16,7 @@ use effodio_core::search::{Searcher, Settings};
 use effodio_core::store::Store;
 use effodio_embed::{Device, Embedder};
 use serde_json::{json, Value};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::BufRead;
 use std::path::Path;
 use std::sync::mpsc;
@@ -315,6 +315,7 @@ impl Session {
             "map" => {
                 self.refresh()?;
                 let (points, links) = self.searcher.chart(request["limit"].as_u64().unwrap_or(4000) as usize)?;
+                let placed: HashSet<i64> = points.iter().map(|(id, ..)| *id).collect();
                 let mut out = Vec::with_capacity(points.len());
                 // Writing has no picture: how it begins stands for it.
                 let mut begins = self
@@ -331,6 +332,22 @@ impl Session {
                         out.push(json!({
                             "file": id, "x": x, "y": y, "kind": row.kind, "path": row.path,
                             "size": row.size, "modified": row.modified, "info": row.info, "words": words,
+                        }));
+                    }
+                }
+                // The newest files have no place on the map until they're read, but they can be seen at once.
+                let mut newest = self
+                    .searcher
+                    .store
+                    .db
+                    .prepare("SELECT id FROM files WHERE state != 'failed' ORDER BY mtime DESC LIMIT 420")?;
+                let newest: Vec<i64> =
+                    newest.query_map([], |row| row.get(0))?.collect::<effodio_core::rusqlite::Result<_>>()?;
+                for id in newest.into_iter().filter(|id| !placed.contains(id)) {
+                    if let Some(row) = self.searcher.store.file(id)? {
+                        out.push(json!({
+                            "file": id, "x": 0, "y": 0, "kind": row.kind, "path": row.path, "size": row.size,
+                            "modified": row.modified, "info": row.info, "unplaced": true,
                         }));
                     }
                 }

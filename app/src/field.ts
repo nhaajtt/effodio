@@ -17,6 +17,8 @@ export interface Point {
   info: Record<string, string | number>;
   /** How a piece of writing or a recording begins. */
   words?: string | null;
+  /** Not read yet, so without a place on the map. */
+  unplaced?: boolean;
 }
 
 /** Where a picture is on the screen: its middle, its sides, how deep it lies, how solid and how grey it is. */
@@ -146,6 +148,9 @@ export class Field {
   words = 0.415;
   /** The places of files that haven't been read yet. */
   private empty: Tile[] = [];
+  /** The ties of files whose places on the map haven't been worked out yet. */
+  private placed = 0;
+  private unsettled: [number, number, number][] | null = null;
   onHover: (tile: Tile | null) => void = () => {};
   onPick: (tile: Tile | null) => void = () => {};
   /** The file in front on the search page, and where its picture is. */
@@ -287,7 +292,9 @@ export class Field {
       let tile: Tile;
       if (known && known.path === point.path) {
         before.delete(point.file);
-        tile = Object.assign(known, point, { ties: [] as Tile[] });
+        // Its words or its length are here now: its sheet is written again.
+        if ((point.words && !known.words) || (point.info.duration && !known.info.duration)) this.drop(known);
+        tile = Object.assign(known, { unplaced: false, words: null }, point, { ties: [] as Tile[] });
       } else {
         tile = {
           ...point,
@@ -308,7 +315,10 @@ export class Field {
       second.ties.push(first);
     }
     [...this.tiles].sort((a, b) => b.modified - a.modified || a.file - b.file).forEach((tile, order) => (tile.order = order));
-    this.spread(links);
+    // Settling the map takes a moment: only when it's looked at.
+    this.unsettled = links;
+    this.placed = this.tiles.filter((tile) => !tile.unplaced).length;
+    if (this.place === "map") this.settle();
     for (const tile of arrived) {
       const [x, y, w, h, z] = this.spot(tile);
       tile.now = [mix(x, this.width / 2, 0.15), mix(y, this.height / 2, 0.15), w * 0.45, h * 0.45, z - 900, 0, 0];
@@ -347,8 +357,14 @@ export class Field {
 
   /** Places on the map: spread to fill the window, then settled so that no two files lie on each other and files
    *  that belong together draw near. (Not for very large libraries, where it's a cloud anyway.) */
+  private settle(): void {
+    if (!this.unsettled) return;
+    this.spread(this.unsettled);
+    this.unsettled = null;
+  }
+
   private spread(links: [number, number, number][]): void {
-    const tiles = this.tiles;
+    const tiles = this.tiles.filter((tile) => !tile.unplaced);
     if (!tiles.length) return;
     const along = (values: number[]) => {
       const sorted = [...values].sort((a, b) => a - b);
@@ -410,6 +426,7 @@ export class Field {
     }
     this.place = place;
     this.inset = inset;
+    if (place === "map") this.settle();
     this.travel();
   }
 
@@ -456,12 +473,12 @@ export class Field {
     const sides = (side: number): [number, number] => [side * root, side / root];
     const room = W - this.inset;
     if (this.place === "map") {
-      if (tile.file < 0) return [room / 2, H / 2, 0, 0, -1, 0, 0];
+      if (tile.file < 0 || tile.unplaced) return [room / 2, H / 2, 0, 0, -1, 0, 0];
       const across = ((room - 70) * 0.47) / WIDE;
       const scale = Math.min(across, (H - 190) * 0.47) * this.zoom;
       // A wide window lets the map out sideways.
       const wide = Math.min(across * this.zoom, scale * 1.4);
-      const base = clamp(Math.sqrt((room * H) / Math.max(1, this.tiles.length)) * 0.6, 13, 96);
+      const base = clamp(Math.sqrt((room * H) / Math.max(1, this.placed)) * 0.6, 13, 96);
       const focus = this.hovered ?? this.focus;
       const near = !focus || tile === focus || focus.ties.includes(tile);
       const [w, h] = sides(Math.min(base * Math.pow(this.zoom, 0.8), 340) * (tile === focus ? 1.5 : 1));
@@ -820,7 +837,7 @@ function sheet(file: Point, ratio: number, side: number): HTMLCanvasElement {
     pen.fillText(line, pad, y);
     y += height * unit;
   };
-  write(sound || !file.words ? fileName(file.path) : fileName(file.path).replace(/\.\w+$/, ""), sound ? 14 : 16);
+  write(sound ? fileName(file.path) : fileName(file.path).replace(/\.\w+$/, ""), sound ? 14 : 16);
   if (file.words) {
     y += 3 * unit;
     pen.font = `400 ${7.4 * unit}px Geologica, sans-serif`;

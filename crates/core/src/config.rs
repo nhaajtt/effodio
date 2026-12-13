@@ -63,7 +63,7 @@ fn default_accent() -> String {
 }
 
 fn default_language() -> String {
-    "auto".into()
+    "en".into()
 }
 
 fn default_port() -> u16 {

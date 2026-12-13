@@ -71,6 +71,10 @@
 .status.searching .meter i { width: 30%; animation: pass 1.4s ease-in-out infinite; }
 .status .current { overflow: hidden; text-overflow: ellipsis; opacity: .8; }
 
+/* From the first letter the line takes its place at the top; the files stay until there's something to show. */
+.window[data-view="home"]:has(.line input:not(:placeholder-shown)) .line { top: 64px; height: 60px; font-size: 36px; letter-spacing: -.035em; }
+.window[data-view="home"]:has(.line input:not(:placeholder-shown)) :is(.opening, .front) { display: none; }
+
 /* ---- The wall */
 .window[data-view="found"] .found { display: grid; grid-template-rows: auto minmax(0, 1fr); position: absolute; z-index: 2; left: 0; right: 0; top: 132px; bottom: 0; }
 .window.looking .found { right: var(--aside); }

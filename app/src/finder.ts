@@ -48,7 +48,7 @@ export class Finder {
   private stops: (() => void)[] = [];
 
   constructor(private parts: FinderParts) {
-    const typed = debounce(() => void this.run(true), 70);
+    const typed = debounce(() => void this.run(true), 130);
     parts.input.addEventListener("input", () => {
       this.moved = false;
       typed();

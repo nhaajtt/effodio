@@ -349,21 +349,22 @@ export async function mountWindow(root: HTMLElement): Promise<void> {
   const current = h("span.current");
   const meter = h("i");
   status.append(h("div.meter", meter), words, pause, current);
-  let filled = 0;
+  let filled = -1;
   const showIndex = (state: IndexState) => {
     const now = statusLine(state, files);
     words.textContent = now.text;
     const reading = state.running && state.total > 0 && (state.phase === "reading" || state.phase === "deepening");
     status.classList.toggle("reading", state.running);
-    pending = state.running && state.phase === "reading" ? state.total - state.done : 0;
+    const found = reading || state.phase === "loading";
+    pending = !state.running ? 0 : reading ? state.total - state.done : 1;
     field?.expect(waiting());
     status.classList.toggle("searching", state.running && !reading);
     meter.style.width = reading ? `${(state.done / state.total) * 100}%` : "";
     current.textContent = state.running && state.current ? fileName(state.current) : state.failed > 0 ? t("status.failed", { n: number(state.failed) }) : "";
     pause.hidden = !state.running && !state.paused;
     pause.textContent = state.paused ? t("status.go") : t("status.pause");
-    // While files are read, the space fills with them.
-    if (reading && state.done !== filled && performance.now() - lastFill > 9000) {
+    // The space fills with the files as soon as they are found, and their places follow as they are read.
+    if (state.running && found && state.done !== filled && performance.now() - lastFill > 9000) {
       filled = state.done;
       lastFill = performance.now();
       void fill().catch(() => {});

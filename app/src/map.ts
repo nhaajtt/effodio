@@ -10,8 +10,9 @@ import { folderOf, h } from "./ui";
 
 export async function mountMap({ content, field }: Room): Promise<void> {
   const kinds: Kind[] = ["image", "screenshot", "pdf", "doc", "audio", "video"];
-  const there = kinds.filter((kind) => field?.tiles.some((tile) => tile.kind === kind));
-  if (!field || field.tiles.length < 3) {
+  const placed = field?.tiles.filter((tile) => !tile.unplaced) ?? [];
+  const there = kinds.filter((kind) => placed.some((tile) => tile.kind === kind));
+  if (!field || placed.length < 3) {
     content.replaceChildren(empty(t("map.empty")));
     return;
   }
@@ -20,7 +21,7 @@ export async function mountMap({ content, field }: Room): Promise<void> {
   const legend = h(
     "div.kinds",
     ...there.map((kind) => {
-      const button = h("button", { type: "button", "aria-pressed": "true" }, t(`kind.${kind}`), h("i", String(field.tiles.filter((tile) => tile.kind === kind).length)));
+      const button = h("button", { type: "button", "aria-pressed": "true" }, t(`kind.${kind}`), h("i", String(placed.filter((tile) => tile.kind === kind).length)));
       button.addEventListener("click", () => {
         const on = field.hidden.delete(kind) || !field.hidden.add(kind);
         button.setAttribute("aria-pressed", String(on));
@@ -38,7 +39,7 @@ export async function mountMap({ content, field }: Room): Promise<void> {
     .catch(() => ({ albums: [] }));
   for (const album of albums.albums) if (album.name) labels.push({ name: album.name[locale === "vi" ? "vi" : "en"], files: album.files.map((file) => file.file) });
   const folders = new Map<string, number[]>();
-  for (const tile of field.tiles) {
+  for (const tile of placed) {
     if (tile.kind === "image" || tile.kind === "video") continue;
     const folder = lastFolder(folderOf(tile.path));
     folders.set(folder, [...(folders.get(folder) ?? []), tile.file]);
