@@ -83,6 +83,7 @@ async function feedback(request, env) {
 // places their makers publish them. The app checks every file's SHA-256 itself, so this copy only has to be there.
 async function model(request, env) {
   if (request.method !== 'GET' && request.method !== 'HEAD') return new Response('GET only', { status: 405 });
+  if (!env.MODELS) return new Response('not here', { status: 404 });
   const name = new URL(request.url).pathname.slice('/models/'.length);
   if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(name)) return new Response('not here', { status: 404 });
   const found = await env.MODELS.head(name);

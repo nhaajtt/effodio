@@ -12,6 +12,8 @@ mod faces;
 mod fetch;
 mod kits;
 mod model;
+#[cfg(windows)]
+mod path;
 mod serve;
 mod speed;
 mod web;
@@ -385,9 +387,15 @@ fn main() {
             Some(folder) => kits::pack(std::path::Path::new(folder), rest.get("all").is_some()),
             None => Err(anyhow::anyhow!("pack needs a folder")),
         },
+        // `path add|remove`: the app's folder on the user's PATH, so `effodio` works in a terminal (the installer asks).
+        #[cfg(windows)]
+        "path" => match rest.bare.first().map(String::as_str) {
+            Some(change @ ("add" | "remove")) => path::set(change == "add"),
+            _ => Err(anyhow::anyhow!("path needs add or remove")),
+        },
         _ => {
             println!(
-                "effodio-helper <index|touch|serve|search|speed|estimate|model|status|pack> [--db file] [--config file]"
+                "effodio-helper <index|touch|serve|search|speed|estimate|model|status|pack|path> [--db file] [--config file]"
             );
             Ok(())
         }

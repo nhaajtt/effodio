@@ -15,6 +15,17 @@ $helper = "$root\app\src-tauri\binaries\effodio-helper-x86_64-pc-windows-msvc.ex
 $env:PATH = "$root\app\src-tauri\libraries;$env:PATH"
 $files = (& $helper files | Out-String).Trim()
 if ($LASTEXITCODE -ne 0 -or -not $files.StartsWith("[")) { throw "the helper didn't list its files" }
+# Effodio's own copy is only named in the script once it has every file.
+$mirror = "https://effodio.nhaajt.com/models/"
+$list = $files | ConvertFrom-Json
+$whole = -not ($list | Where-Object {
+  try { (Invoke-WebRequest "$mirror$($_.name)" -Method Head -TimeoutSec 20).StatusCode -ne 200 } catch { $true }
+})
+if (-not $whole) {
+  foreach ($file in $list) { $file.urls = @($file.urls | Where-Object { -not $_.StartsWith($mirror) }) }
+  $files = ConvertTo-Json @($list) -Depth 4 -Compress
+  "no full copy at $mirror yet: the install script names only the makers' addresses"
+}
 
 $out = "$root\site\dist"
 Remove-Item $out -Recurse -Force -ErrorAction SilentlyContinue

@@ -1,9 +1,9 @@
 # Installs Effodio for the current user (no administrator rights), with everything it can use:
-#   powershell -c "irm https://effodio.nhaajt.com/install.ps1 | iex"
+#   irm https://effodio.nhaajt.com/install.ps1 | iex
 # It downloads the installer and every model and tool file, says for each what it is, who made it, where it comes
 # from and how far along it is, checks each against the SHA-256 written here, and installs. A file that is already
 # here and whole isn't downloaded again; a download that was cut off goes on where it stopped. Running it again
-# updates. Nothing outside Effodio's own folders is changed.
+# updates. Outside Effodio's own folders it only adds the icon and the command `effodio` (the app's folder on your PATH).
 & {
   $ErrorActionPreference = 'Stop'
   $version = '__VERSION__'
@@ -58,7 +58,7 @@
         $started = [Diagnostics.Stopwatch]::StartNew()
         $shown = -1L
         while ($have -lt $size) {
-          $read = $input_.Read($buffer, 0, [Math]::Min($buffer.Length, $size - $have))
+          $read = $input_.Read($buffer, 0, [int][Math]::Min([long]$buffer.Length, $size - $have))
           if ($read -le 0) { break }
           $output.Write($buffer, 0, $read)
           $have += $read
@@ -190,7 +190,10 @@
     Write-Host "Effodio $version is installed, with everything it can use, in:" -ForegroundColor Green
     Write-Host "  app:    $home_"
     Write-Host "  models: $models"
-    Write-Host 'Press Ctrl+Shift+Space in any app to search. Run the same command again to update.'
+    # New terminals know the command already; tell this one too.
+    if (($env:PATH -split ';') -notcontains $home_) { $env:PATH += ";$home_" }
+    Write-Host 'Press Ctrl+Shift+Space in any app to search, or open it from the desktop, or type effodio in a terminal.'
+    Write-Host 'Run the same command again to update.'
     Start-Process -FilePath $app
   } finally {
     Remove-Item -Path $folder -Recurse -Force -ErrorAction SilentlyContinue

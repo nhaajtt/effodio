@@ -97,16 +97,17 @@ The interface is in English and Vietnamese.
 ## Install
 
 ```powershell
-powershell -c "irm https://effodio.nhaajt.com/install.ps1 | iex"
+irm https://effodio.nhaajt.com/install.ps1 | iex
 ```
 
-That one command downloads the installer and every model and tool Effodio can use (about 3.8 GB, less if FFmpeg is
-already installed), installs it for the current user and opens it ready. For each file it shows what it is, who made it
+Paste it into PowerShell (5.1 or 7). That one command downloads the installer and every model and tool Effodio can use (about 3.8 GB, less if FFmpeg is
+already installed), installs it for the current user and opens it ready, with an icon on the desktop and the command `effodio` in new
+terminals. For each file it shows what it is, who made it
 and under what licence, where it comes from, and a bar with the size, speed and time left; each is checked against the
 SHA-256 written into the script before it's used. A download that's cut off goes on where it stopped next time, and
 files already here aren't downloaded again. Run it again to update.
 
-**Where the files come from.** Effodio's own copy at `effodio.nhaajt.com/models/` first, then the place its makers
+**Where the files come from.** Effodio's own copy at `effodio.nhaajt.com/models/` when it has the file, else the place its makers
 publish it (Hugging Face, GitHub). The app checks the size and SHA-256 of every file whatever its source, so neither has
 to be trusted, and either one going away doesn't stop an install. A company can point `EFFODIO_MIRROR` at its own copy.
 

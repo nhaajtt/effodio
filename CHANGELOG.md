@@ -1,7 +1,9 @@
 # Changes
 
-## Unreleased
+## 0.4.0
 
+- One command installs the app with every model and FFmpeg, each checked; a cut-off download goes on where it stopped.
+- `effodio` opens the app from any terminal: the installer puts its folder on your PATH, the uninstaller takes it off.
 - New app icon: a periodic-table tile for element Ef, Effodio.
 
 **Safer**
