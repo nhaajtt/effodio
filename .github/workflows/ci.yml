@@ -1,0 +1,58 @@
+# What can be checked on a clean machine: formatting, the engine's lints and tests, the interface, and
+# known vulnerabilities. The helper and the app link against llama.cpp, which is built locally
+# (scripts/build-llama.cmd); scripts/check.ps1 covers them before a release.
+name: CI
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  engine:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+        with:
+          toolchain: stable
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      - name: Format
+        run: cargo fmt --all --check
+      - name: Lint
+        run: cargo clippy -p effodio-core -p effodio-faces --all-targets --locked -- -D warnings
+      - name: Tests
+        run: cargo test -p effodio-core -p effodio-faces --locked
+
+  interface:
+    runs-on: windows-latest
+    defaults:
+      run:
+        working-directory: app
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: app/package-lock.json
+      - run: npm ci
+      - name: Known vulnerabilities in packages
+        run: npm audit
+      - name: Types
+        run: npx tsc --noEmit
+      - name: Build
+        run: npx vite build
+
+  # RustSec advisories for every crate in Cargo.lock
+  audit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: Install cargo-audit
+        run: cargo install cargo-audit --locked
+      - run: cargo audit
