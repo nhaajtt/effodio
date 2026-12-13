@@ -37,15 +37,36 @@ new IntersectionObserver(([entry]) => playing(film, entry.isIntersecting), { thr
 // It plays like a picture that moves; a click holds it still.
 film.addEventListener("click", () => { if (film.paused) film.play().catch(() => {}); else film.pause(); });
 
-const line = $("line"), copy = $("copy");
-let copied = 0;
-const label = () => { copy.textContent = copied ? say("Copied", "Đã chép") : say("Copy", "Sao chép"); };
-onLang(label);
-copy.addEventListener("click", async () => {
-  try { await navigator.clipboard.writeText(line.textContent); } catch { getSelection().selectAllChildren(line); return; }
-  clearTimeout(copied);
-  copied = setTimeout(() => { copied = 0; label(); }, 1800);
-  label();
+// This is a Windows program: say so on a Mac or a Linux machine, before anyone pastes the line there.
+const agent = navigator.userAgent, phone = /Android|iPhone|iPad/.test(agent) || (/Mac/.test(agent) && navigator.maxTouchPoints > 1);
+const other = phone ? "" : /Mac/.test(agent) ? "Mac" : /Win/.test(agent) ? "" : /Linux|X11/.test(agent) ? "Linux" : "";
+onLang(() => {
+  if (phone) $("how").textContent = say("One command installs it on your Windows PC. Free.", "Một dòng lệnh là cài xong trên máy Windows. Miễn phí.");
+  else if (other) $("how").textContent = say(`You're on ${other === "Mac" ? "a Mac" : "Linux"}. Effodio runs on Windows 10 and 11: install it there.`, `Bạn đang dùng ${other}. Effodio chạy trên Windows 10 và 11, hãy cài nó ở đó.`);
+});
+
+for (const copy of document.querySelectorAll(".copy")) {
+  const line = copy.previousElementSibling;
+  let copied = 0;
+  const label = () => { copy.textContent = copied ? say("Copied", "Đã chép") : say("Copy", "Sao chép"); };
+  onLang(label);
+  copy.addEventListener("click", async () => {
+    try { await navigator.clipboard.writeText(line.textContent); } catch { getSelection().selectAllChildren(line); return; }
+    clearTimeout(copied);
+    copied = setTimeout(() => { copied = 0; label(); }, 1800);
+    label();
+  });
+}
+
+// On a phone: hand the address over to the computer that will run it.
+$("share").addEventListener("click", async () => {
+  const url = "https://effodio.nhaajt.com/";
+  try {
+    if (navigator.share) await navigator.share({ title: "Effodio", url });
+    else { await navigator.clipboard.writeText(url); $("how").textContent = say("Link copied.", "Đã chép link."); }
+  } catch (error) {
+    if (error.name !== "AbortError") $("how").textContent = "effodio.nhaajt.com";
+  }
 });
 
 const form = $("feedback-form"), note = $("feedback-note"), send = $("send");

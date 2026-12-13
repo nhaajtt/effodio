@@ -1,5 +1,10 @@
 # Changes
 
+## 0.4.1
+
+- Every library is up to date; this closes three reports against serde_json, which reads the settings and the
+  answers of the local door.
+
 ## 0.4.0
 
 - One command installs the app with every model and FFmpeg, each checked; a cut-off download goes on where it stopped.

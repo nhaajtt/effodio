@@ -59,6 +59,10 @@ section { position: relative; padding-inline: var(--edge); }
 .hero { height: 100vh; height: 100svh; min-height: 640px; display: flex; flex-direction: column; justify-content: space-between; padding-block: clamp(5.6rem, 13vh, 9rem) clamp(1.6rem, 4.5vh, 3rem); }
 .pitch { max-width: 46vw; }
 .lede { font-size: clamp(1.1rem, 1.35vw, 1.4rem); line-height: 1.45; margin-top: 1.7rem; max-width: 27em; }
+#share { display: none; }
+.pitch .command { margin-top: 1.6rem; max-width: 590px; }
+.pitch .command code { padding: 1rem 1.1rem; font-size: .92rem; letter-spacing: 0; }
+.pitch .command .copy { padding: 0 1.2rem; min-width: 6.8rem; }
 .go { display: flex; flex-wrap: wrap; gap: .75rem; margin-top: 1.8rem; max-width: none; }
 .terms { margin-top: .9rem; }
 #ask { width: min(43vw, 680px); }
@@ -142,8 +146,8 @@ section { position: relative; padding-inline: var(--edge); }
 .install .large { justify-self: end; }
 .command { display: flex; align-items: stretch; background: var(--ink); color: #fff; margin-top: clamp(2.4rem, 6vh, 4rem); }
 .command code { flex: 1; min-width: 0; padding: clamp(1.5rem, 4vh, 2.6rem) clamp(1.1rem, 2.4vw, 2.4rem); font: 500 clamp(.98rem, 1.95vw, 1.9rem)/1.4 Consolas, "Cascadia Mono", monospace; letter-spacing: -.02em; overflow-wrap: anywhere; }
-#copy { background: var(--blue); color: #fff; padding: 0 clamp(1.4rem, 3vw, 3rem); font-weight: 520; min-width: 8.5rem; transition: background .2s; }
-#copy:hover { background: #fff; color: var(--ink); }
+.copy { background: var(--blue); color: #fff; padding: 0 clamp(1.4rem, 3vw, 3rem); font-weight: 520; min-width: 8.5rem; transition: background .2s; }
+.copy:hover { background: #fff; color: var(--ink); }
 .ways { display: grid; grid-template-columns: 1fr 1fr; gap: 2rem clamp(2rem, 5vw, 6rem); margin-top: 2.6rem; }
 .ways h3 { margin-bottom: .6rem; }
 .sum { margin-top: .7rem; overflow-wrap: anywhere; color: var(--soft); }
@@ -205,7 +209,7 @@ footer .field { max-width: none; margin-top: 2.4rem; aspect-ratio: 6.42 / 1.76; 
   .private { align-content: start; }
   .private .field { height: 92vw; max-height: 60vh; }
   .command { flex-direction: column; }
-  #copy { min-height: 60px; }
+  .copy { min-height: 60px; }
   .foot { grid-template-columns: minmax(0, 1fr); }
 }
 @media (max-height: 740px) and (min-width: 821px) {
@@ -220,4 +224,11 @@ footer .field { max-width: none; margin-top: 2.4rem; aspect-ratio: 6.42 / 1.76; 
 @media (prefers-reduced-motion: reduce) {
   html { scroll-behavior: auto; }
   *, *::before, *::after { transition-duration: .01ms !important; animation: none !important; }
+}
+/* Nobody pastes a command on a phone: there the first button hands the address to the computer. */
+@media (pointer: coarse) and (max-width: 700px) {
+  .pitch .command { display: none; }
+  #share { display: inline-flex; }
+  .go .button { font-size: clamp(.76rem, 3.5vw, 1rem); letter-spacing: -.01em; }
+  .terms { display: block; }
 }

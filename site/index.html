@@ -36,8 +36,9 @@
     <div class="pitch">
       <h1><span lang="en">Describe it.<br>Find it.</span><span lang="vi">Bạn tả.<br>Nó tìm ra.</span></h1>
       <p class="lede"><span lang="en">Effodio finds the files on your Windows PC by what is in them: the photo, the page of the PDF, the second of the video.</span><span lang="vi">Effodio tìm file trên máy Windows của bạn theo nội dung bên trong: tấm ảnh, trang PDF, đúng giây của video.</span></p>
-      <p class="go"><a class="button" href="download/Effodio___VERSION___x64-setup.exe"><span lang="en">Download for Windows</span><span lang="vi">Tải cho Windows</span></a><a class="button plain" href="https://github.com/nhaajtt/effodio"><svg viewBox="0 0 16 16" width="20" height="20" aria-hidden="true"><path fill="currentColor" d="M8 .2a8 8 0 0 0-2.500 15.600c.4.100.5-.2.5-.4v-1.500c-2.200.5-2.700-1-2.700-1-.4-.9-.9-1.200-.9-1.200-.7-.5.100-.5.100-.5.800.100 1.200.8 1.200.8.700 1.200 1.900.9 2.300.7.100-.5.300-.9.500-1.100-1.800-.2-3.600-.9-3.600-4 0-.9.300-1.600.8-2.100-.100-.2-.4-1 .100-2.100 0 0 .7-.2 2.200.8a7.500 7.500 0 0 1 4 0c1.500-1 2.200-.8 2.200-.8.400 1.100.2 1.900.100 2.100.5.600.8 1.300.8 2.100 0 3.100-1.900 3.700-3.700 3.900.3.300.6.800.6 1.500v2.200c0 .2.100.5.600.4A8 8 0 0 0 8 .2z"/></svg><span lang="en">Source on GitHub</span><span lang="vi">Mã nguồn trên GitHub</span></a></p>
-      <p class="terms"><span lang="en">Free. Nothing leaves your computer.</span><span lang="vi">Miễn phí. Không gì rời khỏi máy bạn.</span></p>
+      <div class="command" data-ui><code>irm https://effodio.nhaajt.com/install.ps1 | iex</code><button type="button" class="copy">Copy</button></div>
+      <p class="terms" id="how"><span lang="en">Paste it into PowerShell. Free, and nothing leaves your computer.</span><span lang="vi">Dán vào PowerShell. Miễn phí, và không gì rời khỏi máy bạn.</span></p>
+      <p class="go"><button id="share" type="button" class="button"><span lang="en">Send the link to my computer</span><span lang="vi">Gửi link sang máy tính</span></button><a class="button plain" href="https://github.com/nhaajtt/effodio"><svg viewBox="0 0 16 16" width="20" height="20" aria-hidden="true"><path fill="currentColor" d="M8 .2a8 8 0 0 0-2.500 15.600c.4.100.5-.2.5-.4v-1.500c-2.200.5-2.700-1-2.700-1-.4-.9-.9-1.200-.9-1.200-.7-.5.100-.5.100-.5.800.100 1.200.8 1.200.8.700 1.200 1.900.9 2.300.7.100-.5.300-.9.500-1.100-1.800-.2-3.600-.9-3.600-4 0-.9.300-1.600.8-2.100-.100-.2-.4-1 .100-2.100 0 0 .7-.2 2.200.8a7.500 7.500 0 0 1 4 0c1.500-1 2.200-.8 2.200-.8.400 1.100.2 1.900.100 2.100.5.600.8 1.300.8 2.100 0 3.100-1.900 3.700-3.700 3.900.3.300.6.800.6 1.500v2.200c0 .2.100.5.600.4A8 8 0 0 0 8 .2z"/></svg><span lang="en">Source on GitHub</span><span lang="vi">Mã nguồn trên GitHub</span></a></p>
     </div>
     <form id="ask" role="search">
       <label for="query"><span lang="en">Try it on these 240 sample files</span><span lang="vi">Thử ngay trên 240 file mẫu này</span></label>
@@ -162,12 +163,12 @@
   <section class="install" id="install" data-scene="8">
     <div class="over"><h2><span lang="en">One line installs it</span><span lang="vi">Một dòng lệnh là cài xong</span></h2>
     <p class="large"><span lang="en">Windows 10 or 11, and up to 3.8 GB of disk for the models. Run this in PowerShell, and again any time to update.</span><span lang="vi">Windows 10 hoặc 11, và tối đa 3,8 GB ổ đĩa cho các model. Chạy dòng này trong PowerShell, muốn cập nhật thì chạy lại.</span></p></div>
-    <div class="command" data-ui><code id="line">irm https://effodio.nhaajt.com/install.ps1 | iex</code><button id="copy" type="button">Copy</button></div>
+    <div class="command" data-ui><code>irm https://effodio.nhaajt.com/install.ps1 | iex</code><button type="button" class="copy">Copy</button></div>
     <div class="ways">
       <div><h3><span lang="en">What the line does</span><span lang="vi">Dòng lệnh đó làm gì</span></h3>
       <p><span lang="en">It brings everything: the app, every model, FFmpeg, a desktop icon and the effodio command for terminals. It shows each file as it arrives and checks its SHA-256, for your user only.</span><span lang="vi">Nó cài trọn bộ: app, mọi model, FFmpeg, icon ngoài desktop và lệnh effodio cho Terminal. Tải file nào hiện file đó và kiểm SHA-256, chỉ cài cho tài khoản của bạn.</span> <a href="install.ps1"><span lang="en">Read the script first</span><span lang="vi">Đọc script trước</span></a></p></div>
-      <div><h3><span lang="en">Or take the installer</span><span lang="vi">Hoặc tải bộ cài</span></h3>
-      <p><a href="download/Effodio___VERSION___x64-setup.exe">Effodio___VERSION___x64-setup.exe</a>. <span lang="en">It isn't signed yet, so Windows asks before running it: More info, then Run anyway.</span><span lang="vi">Nó chưa được ký số nên Windows sẽ hỏi trước khi chạy: More info rồi Run anyway.</span></p>
+      <div><h3><span lang="en">How it stays safe</span><span lang="vi">Vì sao an toàn</span></h3>
+      <p><span lang="en">Effodio has no paid signing certificate, so the script does the checking: a file whose SHA-256 is wrong is thrown away, never run. This is the installer's.</span><span lang="vi">Effodio chưa có chứng chỉ ký số trả phí, nên script tự kiểm tra: file nào sai mã SHA-256 thì bị bỏ, không bao giờ chạy. Đây là mã của bộ cài.</span></p>
       <p class="sum">SHA-256 <code>__SHA256__</code></p></div>
     </div>
   </section>
