@@ -107,9 +107,9 @@ pub fn thumbnail(path: &Path, side: u32, cache: &Path) -> Result<PathBuf> {
     let (width, height, rgba) =
         shell_image(path, side as i32, false).or_else(|_| shell_image(path, side.min(256) as i32, true))?;
     let image = image::RgbaImage::from_raw(width, height, rgba).ok_or_else(|| anyhow!("a broken thumbnail"))?;
-    let temporary = target.with_extension("tmp");
-    image.save_with_format(&temporary, image::ImageFormat::Png)?;
-    std::fs::rename(&temporary, &target)?;
+    let mut png = std::io::Cursor::new(Vec::new());
+    image.write_to(&mut png, image::ImageFormat::Png)?;
+    effodio_core::readers::images::write_cache(&target, &png.into_inner())?;
     Ok(target)
 }
 

@@ -124,7 +124,6 @@ pub(crate) fn register_hotkey(app: &AppHandle, wanted: &str) -> Result<(), Strin
 /// What a change of settings takes effect through.
 pub(crate) fn apply(app: &AppHandle, settings: &Config, before: Option<&Config>) -> Result<(), String> {
     let scope = app.asset_protocol_scope();
-    let _ = scope.allow_directory(config::cache_folder(), true);
     for root in &settings.roots {
         let _ = scope.allow_directory(&root.path, true);
     }

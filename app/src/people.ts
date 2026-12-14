@@ -27,7 +27,7 @@ interface People {
   unnamed: { photos: number; group: number[]; faces: Face[] }[];
 }
 
-const portrait = (face: Face) => (face.crop ? h("img.face", { alt: "", src: api.fileUrl(face.crop), draggable: false }) : h("span.face"));
+const portrait = (face: Face) => (face.crop ? h("img.face", { alt: "", src: api.cacheUrl(face.crop), draggable: false }) : h("span.face"));
 
 /** Who a card stands for: a named person, or a gathering of unnamed faces. */
 type Who = { person: number } | { group: number[] };

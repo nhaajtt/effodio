@@ -2,6 +2,7 @@
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod cache_protocol;
 mod commands;
 mod door;
 mod helpers;
@@ -174,6 +175,7 @@ fn main() {
     let hidden = std::env::args().any(|argument| argument == "--hidden");
     let job = Arc::new(Job::new());
     tauri::Builder::default()
+        .register_uri_scheme_protocol(cache_protocol::SCHEME, |_, request| cache_protocol::serve(request))
         .plugin(tauri_plugin_single_instance::init(|app, arguments, _| {
             if arguments.iter().any(|argument| argument == "--toggle") {
                 toggle_panel(app);

@@ -707,7 +707,7 @@ export class Field {
     if (tile.kind === "doc" || tile.kind === "audio") return sheet(tile, tile.ratio, side);
     try {
       const url = tile.kind === "pdf"
-        ? api.fileUrl((await api.pageImage(tile.path, 1, side === SMALL ? 320 : 900)).path)
+        ? api.cacheUrl((await api.pageImage(tile.path, 1, side === SMALL ? 320 : 900)).path)
         : await api.thumbnail(tile.path, side === SMALL ? 256 : 768);
       const image = new Image();
       image.crossOrigin = "anonymous";

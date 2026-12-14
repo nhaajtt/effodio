@@ -185,7 +185,7 @@ export function thumbnail(path: string, side = 256): Promise<string> {
   const key = `${side}|${path}`;
   let known = thumbs.get(key);
   if (!known) {
-    known = invoke<string>("thumbnail", { path, side }).then(convertFileSrc);
+    known = invoke<string>("thumbnail", { path, side }).then(cacheUrl);
     if (side === 256) known.then((url) => small.set(path, url), () => {});
     thumbs.set(key, known);
     known.catch(() => thumbs.delete(key));
@@ -194,6 +194,9 @@ export function thumbnail(path: string, side = 256): Promise<string> {
 }
 
 export const fileUrl = (path: string) => convertFileSrc(path);
+
+/** A picture in Effodio's cache. They are locked on the disk, so they come through the app, not as files. */
+export const cacheUrl = (path: string) => convertFileSrc(path, "effodio-cache");
 
 /** Calls `handler` on each `event` from the app, until the function it returns is called. */
 export function on<T>(event: string, handler: (payload: T) => void): () => void {

@@ -314,7 +314,7 @@ fn vad_args() -> Vec<std::ffi::OsString> {
 
 fn listen(kit: &Kit, path: &Path) -> Result<Vec<(f64, f64, String)>> {
     let ffmpeg = effodio_core::readers::media::ffmpeg().ok_or_else(|| anyhow!("FFmpeg isn't installed"))?;
-    let folder = config::cache_folder().join("speech");
+    let folder = config::cache_folder().join("work");
     std::fs::create_dir_all(&folder)?;
     let wave = folder.join(format!("{}.wav", std::process::id()));
     let made = quiet(&ffmpeg)
@@ -325,7 +325,7 @@ fn listen(kit: &Kit, path: &Path) -> Result<Vec<(f64, f64, String)>> {
         .stdout(Stdio::null())
         .status()?;
     if !made.success() || !wave.exists() {
-        std::fs::remove_file(&wave).ok();
+        effodio_core::lock::scrub(&wave).ok();
         return Ok(Vec::new());
     }
     let base = folder.join(format!("{}", std::process::id()));
@@ -340,10 +340,10 @@ fn listen(kit: &Kit, path: &Path) -> Result<Vec<(f64, f64, String)>> {
         .arg(&base)
         .stdout(Stdio::null())
         .status();
-    std::fs::remove_file(&wave).ok();
+    effodio_core::lock::scrub(&wave).ok();
     let written = base.with_extension("json");
     let read = std::fs::read(&written);
-    std::fs::remove_file(&written).ok();
+    effodio_core::lock::scrub(&written).ok();
     ran?;
     let value: Value = serde_json::from_slice(&read?)?;
     let mut out = Vec::new();
@@ -479,7 +479,7 @@ pub fn answer(searcher: &mut Searcher, question: &str, vector: Option<&[f32]>, v
         prompt.push_str(&format!("[{}] {name}\n{words}\n\n", index + 1));
     }
     prompt.push_str(&format!("Question: {question}<end_of_turn>\n<start_of_turn>model\n"));
-    let folder = config::cache_folder().join("answers");
+    let folder = config::cache_folder().join("work");
     std::fs::create_dir_all(&folder)?;
     let file = folder.join(format!("{}.txt", std::process::id()));
     std::fs::write(&file, &prompt)?;
@@ -502,7 +502,7 @@ pub fn answer(searcher: &mut Searcher, question: &str, vector: Option<&[f32]>, v
             "--simple-io",
         ])
         .output();
-    std::fs::remove_file(&file).ok();
+    effodio_core::lock::scrub(&file).ok();
     let output = output?;
     // The program colours its output for a terminal: the colour codes go.
     let raw = String::from_utf8_lossy(&output.stdout).replace('\r', "");

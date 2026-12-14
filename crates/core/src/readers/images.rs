@@ -64,16 +64,39 @@ pub fn decode_bytes(bytes: &[u8]) -> Result<Picture> {
 /// Puts a cached picture in place whole or not at all: written beside the target first, then renamed to it, so a
 /// crash or a full disk never leaves half a picture under the name that is trusted.
 pub fn write_cache(target: &std::path::Path, bytes: &[u8]) -> Result<()> {
-    let temporary = target.with_extension("tmp");
-    std::fs::write(&temporary, bytes)?;
-    std::fs::rename(&temporary, target)?;
-    Ok(())
+    // Under the vault the picture is locked before it touches the disk (see `private`).
+    crate::private::write_file(target, bytes)
+}
+
+/// A cached picture's bytes: unlocked when it was locked, as they are when it is plain. `None` when it is not whole.
+pub fn read_cache(path: &std::path::Path) -> Option<Vec<u8>> {
+    let bytes = crate::private::read_file(path).ok()?;
+    looks_whole(&bytes).then_some(bytes)
+}
+
+fn looks_whole(bytes: &[u8]) -> bool {
+    let length = bytes.len();
+    if length < 16 {
+        return false;
+    }
+    let (head, tail) = (&bytes[..8], &bytes[length - 8..]);
+    let jpeg = head[..2] == [0xff, 0xd8] && tail[6..] == [0xff, 0xd9];
+    let png = head == b"\x89PNG\r\n\x1a\n" && tail[..4] == *b"IEND";
+    jpeg || png
 }
 
 /// Whether a cached JPEG or PNG is complete: it starts and ends as such a file does. A cache made by an older version
 /// may hold a file cut short by a crash; that one is made again.
 pub fn is_whole(path: &std::path::Path) -> bool {
     use std::io::{Read, Seek, SeekFrom};
+    if crate::vault::active() {
+        // A picture that is not locked is one from before the vault: it is made again, locked, over the plain one.
+        return std::fs::read(path)
+            .ok()
+            .and_then(|bytes| crate::vault::current().and_then(|key| crate::private::unlock_bytes(&key, path, &bytes)))
+            .and_then(|opened| opened.ok())
+            .is_some_and(|bytes| looks_whole(&bytes));
+    }
     let Ok(mut file) = std::fs::File::open(path) else { return false };
     let Ok(length) = file.metadata().map(|m| m.len()) else { return false };
     let (mut head, mut tail) = ([0u8; 8], [0u8; 8]);

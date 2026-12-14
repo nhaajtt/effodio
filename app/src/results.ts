@@ -72,10 +72,10 @@ function shotOf(hit: Hit, side: number, tile: Tile): HTMLElement {
     else words.textContent = fileName(hit.path);
     shot.append(words);
   } else if (hit.kind === "pdf") {
-    api.pageImage(hit.path, hit.segment_kind === "page" ? (hit.loc ?? 1) : 1, side * 2).then((page) => show(api.fileUrl(page.path)), plain);
+    api.pageImage(hit.path, hit.segment_kind === "page" ? (hit.loc ?? 1) : 1, side * 2).then((page) => show(api.cacheUrl(page.path)), plain);
   } else if (hit.kind === "video" && hit.segment_kind === "frame" && hit.loc !== null) {
     // The frame that matched, not the video's first one.
-    api.frameImage(hit.path, hit.loc, 640).then((frame) => show(api.fileUrl(frame.path)), plain);
+    api.frameImage(hit.path, hit.loc, 640).then((frame) => show(api.cacheUrl(frame.path)), plain);
   } else {
     void plain();
   }
@@ -388,7 +388,7 @@ export class Sheet {
       stage.style.aspectRatio = "0.95";
       stage.classList.add("opens");
       stage.addEventListener("click", () => lightbox(hit, query));
-      api.pageImage(hit.path, hit.segment_kind === "page" ? (hit.loc ?? 1) : 1, 1100).then((page) => picture(api.fileUrl(page.path)), fallback);
+      api.pageImage(hit.path, hit.segment_kind === "page" ? (hit.loc ?? 1) : 1, 1100).then((page) => picture(api.cacheUrl(page.path)), fallback);
     } else if (hit.kind === "video") {
       const video = h("video", { controls: true, preload: "metadata", playsInline: true });
       video.src = `${api.fileUrl(hit.path)}#t=${hit.loc ?? 0}`;
@@ -486,7 +486,7 @@ export function lightbox(hit: Hit, query: string): void {
   } else if (hit.kind === "pdf") {
     const image = h("img", { alt: "" });
     overlay.append(image);
-    api.pageImage(hit.path, hit.segment_kind === "page" ? (hit.loc ?? 1) : 1, 2000).then((page) => (image.src = api.fileUrl(page.path)), report);
+    api.pageImage(hit.path, hit.segment_kind === "page" ? (hit.loc ?? 1) : 1, 2000).then((page) => (image.src = api.cacheUrl(page.path)), report);
   } else {
     const reader = h("div.reader", hit.excerpt ?? "");
     overlay.append(reader);
