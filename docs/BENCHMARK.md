@@ -128,21 +128,42 @@ Reading the NTFS change journal at start, to list again only the folders that ch
 
 ## Best picture of a group (`crates/core/tests/best.rs`, release)
 
-Which picture of a group of near copies is suggested to keep. Measures are taken on the processor, once per picture, when it is read: size in pixels, edge sharpness at the same scale (set against the picture's own tonal spread), share of burnt-out or crushed pixels, block marks of JPEG compression, and bytes per pixel between pictures of about the same size. The face model is not used, and nothing says "eyes open".
+Which picture of a group of near copies is suggested to keep. Measures are taken on the processor, once per picture, when it is read: size in pixels, whether the extra pixels hold any detail, edge sharpness at the same scale (set against the picture's own tonal spread), share of burnt-out or crushed pixels, block marks of JPEG compression, bytes per pixel between pictures of about the same size, and what the file still knows (date taken, camera, place). The face model is not used, and nothing says "eyes open". Nothing is deleted or moved by it.
 
-Test: 160 free photographs (CC0, Wikimedia Commons, 1,600 pixels wide); each is saved at quality 92 and copied four ways: shrunk to half, blurred (sigma 2.5), over-exposed (brightness x1.7 + 25), compressed (quality 18). The original has to be chosen. The place of the original in the group alternates.
+**Do the extra pixels hold anything?** Six windows of the full-size picture are shrunk by 1.25, 1.5, 1.75, 2, 2.5, 3 and 4 and enlarged again, and what is lost is set against what is lost going down by 8. A picture that was only enlarged loses almost nothing going down by up to the factor it was enlarged by, however many pixels it has. For a pair of pictures, the larger one's pixels count only if what it loses going down to the size of the smaller one is at least 0.3 of what a picture that really has those pixels loses (that share, 0.3, was chosen on the first 80 photographs below). Where they do not count, the larger picture is treated as an enlarged copy: it is not held up as the one the others are measured against, and it loses to a smaller one.
 
-| fault | groups right |
-|---|---|
-| shrunk | 160 of 160 |
-| blurred | 158 of 160 |
-| over-exposed | 159 of 160 |
-| compressed | 159 of 160 |
-| all four copies and the original in one group | 156 of 160 |
+Test: 160 free photographs (CC0, Wikimedia Commons, 1,600 pixels wide), the first 80 used to choose the 0.3 and the second 80 kept apart. Each is saved at quality 92 and copied ten ways, each copy in a group with the original: shrunk to half, blurred (sigma 2.5), over-exposed (brightness x1.7 + 25), compressed (quality 18), and enlarged by a bicubic filter, a Lanczos filter and a bicubic filter followed by sharpening, each at 1.5 and at 2 times (quality 92). The original has to be chosen. Its place in the group alternates; a last group holds the original with all ten copies.
 
-That is 636 of 640 pairs (99.4%). The four misses are two photographs whose original has more burnt-out pixels than its copy. A first version compared sharpness without allowing for contrast and chose the over-exposed copy in 29 of 70 groups; the numbers above are after allowing for it and after not holding other copies to the sharpness of a copy with more burnt-out light. The synthetic faults are the kinds the measures were built for, so this says the measures work, not that every pair of real shots is judged right.
+| copy | first 80 | second 80 (not used to choose) | before (extra pixels always count) |
+|---|---|---|---|
+| shrunk | 73 of 80 | 74 of 80 | 160 of 160 |
+| blurred | 78 of 80 | 80 of 80 | 158 of 160 |
+| over-exposed | 79 of 80 | 80 of 80 | 159 of 160 |
+| compressed | 79 of 80 | 80 of 80 | 159 of 160 |
+| enlarged, bicubic x1.5 | 78 of 80 | 69 of 80 | 0 of 160 |
+| enlarged, Lanczos x1.5 | 79 of 80 | 69 of 80 | 0 of 160 |
+| enlarged, sharpened x1.5 | 73 of 80 | 66 of 80 | 0 of 160 |
+| enlarged, bicubic x2 | 79 of 80 | 74 of 80 | 0 of 160 |
+| enlarged, Lanczos x2 | 79 of 80 | 73 of 80 | 0 of 160 |
+| enlarged, sharpened x2 | 77 of 80 | 66 of 80 | 0 of 160 |
+| the original with all ten copies | 66 of 80 | 57 of 80 | 0 of 160 |
 
-Not done: the 30 groups judged by eye from free series of real shots. No free series of near-identical shots was found among the CC0 files tried, and groups of numbered files with one title were different views, not repeats.
+The old four copies: 623 of 640 groups (97.3%; it was 636 of 640 before, 99.4%). The six enlarged copies: 882 of 960 (91.9%; it was 0 of 960: an enlarged copy always won as "larger", because sharpness is compared at the same scale). On the second half alone the enlarged copies are 417 of 480 (86.9%), on the first 465 of 480 (96.9%): the share was chosen on the first half, so the second half is the number to expect on photographs not seen.
+
+What goes wrong, and why it cannot be fully mended: a photograph that is soft to begin with (out of focus, smoothed by a phone) holds no more detail at its full size than its own half-size copy does, which is the same signature as an enlarged copy. In those groups the shrunk copy is suggested (7 of 80 on the first half and 6 of 80 on the second): it has the same detail in less space, but it is not "the original". Enlarging with sharpening puts detail back that was not there, so those copies are caught least often (66 of 80 on the second half). Between 0.1 and 0.35 the share trades one kind of miss for the other; the table for each limit is printed by the test. The time the extra measure takes was not timed separately.
+
+**What the file knows.** The same 160 photographs, the originals given a date taken, a camera and a place (written as EXIF), copies from messengers and editors given none. Of two pictures of equal quality the one that still has them is suggested; when the better picture has lost what another still has, the suggestion says which file has it.
+
+| group of two | right | warning "this file still has the date and place" |
+|---|---|---|
+| equal quality, one lost the date, camera and place | 160 of 160 | none needed |
+| the original (with them) and a messenger copy (3/4 size, quality 70, none) | 145 of 160 | none while the original is suggested; given in the 15 groups where the copy was suggested |
+| the better picture lost them, a half-size copy has them | 147 of 160 suggested the better one | in all 147, naming the right file |
+| nobody has them | 147 of 160 | none (no warning that is not true) |
+
+The 13 to 15 misses in the last three rows are the soft photographs of the table above, suggested the other way for the same reason.
+
+Not done: the 30 groups judged by eye from free series of real shots. No free series of near-identical shots was found among the CC0 files tried, and groups of numbered files with one title were different views, not repeats. Nor were real messenger copies tried: the "messenger" copy here is made by shrinking and compressing, so it says the measures work, not that every pair of real shots is judged right.
 
 ## What is not claimed
 

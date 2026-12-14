@@ -14,6 +14,12 @@
   words: larger, sharper, less burnt-out light, fewer compression marks, largest file, or no clear difference. It is
   worked out from measures taken on your computer (size in pixels, sharpness, burnt-out light, compression marks), and
   you can choose another picture from the list above the group. Nothing is deleted or moved.
+- A copy blown up to more pixels is no longer suggested over the original just for having more pixels. Effodio checks
+  whether the extra pixels hold anything (what is lost when the picture goes down to the size of the smaller one and
+  back up); where they hold nothing, the size does not count, and the group says "the enlarged copy has no more detail".
+- What the file itself still knows now counts: of two pictures of equal quality, the one that keeps the date taken, the
+  camera and the place is suggested ("keeps the date taken and place"). When the better picture has lost what another one
+  still has, one line says which file has it, because deleting that one loses it.
 - Pictures read before this version are measured again in the background the next time Effodio indexes.
 
 **Window**

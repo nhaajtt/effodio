@@ -180,6 +180,8 @@ pub fn look(picture: &Picture, info: &mut serde_json::Map<String, serde_json::Va
     info.insert("clip".into(), ((clip * 10_000.0).round() / 10_000.0).into());
     info.insert("blocks".into(), ((blocks * 1_000.0).round() / 1_000.0).into());
     info.insert("spread".into(), ((spread * 10.0).round() / 10.0).into());
+    // Whether the pixels hold detail down to their own size; null when it cannot be told (small or flat), so it is not asked again.
+    info.insert("detail".into(), crate::best::detail(picture).map_or(serde_json::Value::Null, |d| d.to_vec().into()));
     info.insert("width".into(), picture.width.into());
     info.insert("height".into(), picture.height.into());
     if let Some(side) = focus(picture) {
@@ -216,7 +218,8 @@ pub fn backfill_tones(store: &mut Store, stop: &std::sync::atomic::AtomicBool) -
     let waiting: Vec<(i64, String, String)> = {
         let mut select = store.db.prepare(
             "SELECT id, path, info FROM files WHERE state IN ('done', 'partial') AND kind IN ('image', 'screenshot')
-             AND (info NOT LIKE '%\"sharp\"%' OR info NOT LIKE '%\"blocks\"%' OR info NOT LIKE '%\"spread\"%')",
+             AND (info NOT LIKE '%\"sharp\"%' OR info NOT LIKE '%\"blocks\"%' OR info NOT LIKE '%\"spread\"%'
+                  OR info NOT LIKE '%\"detail\"%')",
         )?;
         let rows = select.query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?;
         rows.collect::<rusqlite::Result<_>>()?
@@ -237,6 +240,7 @@ pub fn backfill_tones(store: &mut Store, stop: &std::sync::atomic::AtomicBool) -
                     Err(_) => {
                         value.insert("sharp".into(), serde_json::Value::Null);
                         value.insert("blocks".into(), serde_json::Value::Null);
+                        value.insert("detail".into(), serde_json::Value::Null);
                     }
                 }
                 (*id, serde_json::Value::Object(value).to_string())

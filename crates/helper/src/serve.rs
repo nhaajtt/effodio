@@ -93,7 +93,7 @@ fn now() -> f64 {
 }
 
 /// The picture of a group that is best to keep, and why (codes the window turns into words). Only a suggestion.
-fn best_of(files: &[Value]) -> (Value, Vec<&'static str>) {
+fn best_of(files: &[Value]) -> (Value, Vec<&'static str>, Value) {
     let bytes: Vec<u64> = files.iter().map(|file| file["size"].as_u64().unwrap_or(0)).collect();
     let measures: Vec<_> = files
         .iter()
@@ -108,7 +108,14 @@ fn best_of(files: &[Value]) -> (Value, Vec<&'static str>) {
         })
         .collect();
     let choice = effodio_core::best::choose(&measures, &bytes);
-    (files[choice.index]["file"].clone(), choice.why.iter().map(|why| why.code()).collect())
+    // What the pick has lost that another picture still knows, and which one: deleting that one would lose it.
+    let loses = match choice.holder {
+        Some(holder) if !choice.loses.is_empty() => {
+            json!({"what": choice.loses.iter().map(|known| known.code()).collect::<Vec<_>>(), "file": files[holder]["file"]})
+        }
+        _ => Value::Null,
+    };
+    (files[choice.index]["file"].clone(), choice.why.iter().map(|why| why.code()).collect(), loses)
 }
 
 impl Session {
@@ -422,8 +429,12 @@ impl Session {
                         }
                     }
                     if files.len() > 1 {
-                        let (keep, why) = best_of(&files);
-                        out.push(json!({"files": files, "keep": keep, "why": why}));
+                        let (keep, why, loses) = best_of(&files);
+                        let mut group = json!({"files": files, "keep": keep, "why": why});
+                        if !loses.is_null() {
+                            group["loses"] = loses;
+                        }
+                        out.push(group);
                     }
                 }
                 Ok(json!({"groups": out}))
@@ -542,8 +553,12 @@ impl Session {
                 for group in self.searcher.bursts(20.0, 0.86, 60)? {
                     let files = self.members(&group)?;
                     if files.len() > 1 {
-                        let (keep, why) = best_of(&files);
-                        bursts.push(json!({"keep": keep, "why": why, "files": files}));
+                        let (keep, why, loses) = best_of(&files);
+                        let mut burst = json!({"keep": keep, "why": why, "files": files});
+                        if !loses.is_null() {
+                            burst["loses"] = loses;
+                        }
+                        bursts.push(burst);
                     }
                 }
                 Ok(json!({"heaps": heaps, "bursts": bursts}))
@@ -751,8 +766,22 @@ mod tests {
         let soft = json!({"width": 4000, "height": 3000, "sharp": 40.0, "spread": 2000.0, "clip": 0.0, "blocks": 0.0});
         for as_text in [false, true] {
             let wrap = |value: &serde_json::Value| if as_text { json!(value.to_string()) } else { value.clone() };
-            let (keep, why) = best_of(&[file(1, 3_000_000, wrap(&soft)), file(2, 3_000_000, wrap(&sharp))]);
-            assert_eq!((keep, why), (json!(2), vec!["sharper"]), "info as text: {as_text}");
+            let (keep, why, loses) = best_of(&[file(1, 3_000_000, wrap(&soft)), file(2, 3_000_000, wrap(&sharp))]);
+            assert_eq!((keep, why, loses), (json!(2), vec!["sharper"], json!(null)), "info as text: {as_text}");
         }
+    }
+
+    #[test]
+    fn a_better_picture_that_lost_the_date_says_which_file_still_has_it() {
+        let base = json!({"width": 4000, "height": 3000, "sharp": 400.0, "spread": 2000.0, "clip": 0.0, "blocks": 0.0});
+        let mut small = base.clone();
+        small["width"] = json!(1000);
+        small["height"] = json!(750);
+        small["taken"] = json!("2019-07-04 10:00:00");
+        small["lat"] = json!(10.5);
+        small["lon"] = json!(106.7);
+        let (keep, _why, loses) = best_of(&[file(1, 3_000_000, base), file(2, 300_000, small)]);
+        assert_eq!(keep, json!(1));
+        assert_eq!(loses, json!({"what": ["taken", "place"], "file": 2}));
     }
 }
