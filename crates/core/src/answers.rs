@@ -174,11 +174,13 @@ const MODEL_CHARS: usize = 500;
 const MAX_SENTENCES: usize = 160;
 
 /// The best sentence of each passage, best first. `question_vector` is the question as the model reads a question;
+/// Turns texts into vectors.
+pub type Embedder<'a> = dyn FnMut(&[String]) -> Result<Vec<Vec<f32>>> + 'a;
+
 /// `embed` turns texts into vectors as the model reads documents (it adds the prompt). A sentence is only ever a stretch
 /// of its passage.
 pub fn rank(
-    question: &str, question_vector: &[f32], passages: &[&str],
-    embed: &mut dyn FnMut(&[String]) -> Result<Vec<Vec<f32>>>,
+    question: &str, question_vector: &[f32], passages: &[&str], embed: &mut Embedder<'_>,
 ) -> Result<Vec<Candidate>> {
     let terms: Vec<String> = crate::search::terms(question);
     let mut all: Vec<(usize, Span)> = Vec::new();

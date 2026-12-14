@@ -20,6 +20,18 @@
   885 KB download that arrives with the speech kit and is fetched by kits already installed).
 - A word made only of a space, or a capital sharp s, is handled the same way in a search and in the index.
 
+**Evidence instead of a chat model**
+- The 2.5 GB chat model (Gemma 3) and "Ask your files" are gone; the first start of this version offers to remove
+  what they left on the disk. "Answers in your own words" takes its place: it shows exact sentences from your files,
+  opened at their place, and says so when nothing is good enough. It never writes text of its own.
+- Every result says in plain words why it was found: the words it holds, whether its meaning is close, the name, the
+  filters.
+- "Strong" no longer means "best of this list": a text result needs a close meaning or all the words. On the repository
+  benchmark, 11 of 24 questions without an answer showed a strong result; now 2 do, with recall unchanged. Numbers,
+  commands and what is not claimed: docs/BENCHMARK.md.
+- A word found in nearly every segment no longer slows a search: at 500,000 segments a query with such a word took
+  4.3 s (p95, locked index) and takes 0.23 s.
+
 **Locked index**
 - The index, its daily copies, the pictures kept for speed (thumbnails, faces, pages, frames) and the settings (folders,
   the door's token) are encrypted on the disk. The index and its copies use SQLCipher (AES-256, a check on every page)

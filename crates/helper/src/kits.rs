@@ -469,13 +469,13 @@ pub fn handle(request: &Value) -> Option<Result<Value>> {
         })()),
         // What the earlier chat model left on the disk, and taking it away.
         "retired" => Some(Ok(json!({"bytes": retired_paths().iter().map(|path| size_of(path)).sum::<u64>()}))),
-        "retired_remove" => Some((|| {
+        "retired_remove" => {
             let freed: u64 = retired_paths().iter().map(|path| size_of(path)).sum();
             let [tools, model] = retired_paths();
             std::fs::remove_dir_all(tools).ok();
             std::fs::remove_file(model).ok();
-            Ok(json!({"bytes": freed}))
-        })()),
+            Some(Ok(json!({"bytes": freed})))
+        }
         "kit_remove" => Some((|| {
             let kit = kit(request["kit"].as_str().unwrap_or_default())?;
             std::fs::remove_dir_all(tools(kit)).ok();
