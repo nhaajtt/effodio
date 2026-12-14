@@ -1,6 +1,7 @@
 //! How search behaves as the index grows: synthetic unit vectors (no private data, no model), loaded and searched.
 //!
 //!   cargo run --release -p effodio-core --example scale -- <folder for the temporary index> 10000 100000 500000
+//!   (EFFODIO_SCALE_LOCKED=1 in front writes and reads the index encrypted)
 //!
 //! For each size it prints how long the index takes to load, how much memory the process has gained, the p50 and p95
 //! of a search (by meaning alone; with a word found in few segments; with a word found in all of them), and whether a query made from a stored vector with
@@ -95,6 +96,10 @@ fn main() {
     let arguments: Vec<String> = std::env::args().skip(1).collect();
     let folder = std::path::PathBuf::from(&arguments[0]);
     std::fs::create_dir_all(&folder).unwrap();
+    // With EFFODIO_SCALE_LOCKED set, the index is written and read under a key, as the app does.
+    if std::env::var_os("EFFODIO_SCALE_LOCKED").is_some() {
+        effodio_core::vault::install(effodio_core::vault::Key::random().unwrap());
+    }
     println!("segments,files,index_mb,load_s,memory_gain_mb,p50_ms_meaning,p95_ms_meaning,p50_ms_rare_word,p95_ms_rare_word,p50_ms_common_word,p95_ms_common_word,found_first");
     for size in arguments[1..].iter().map(|n| n.parse::<usize>().unwrap()) {
         let file = folder.join(format!("scale-{size}.db"));

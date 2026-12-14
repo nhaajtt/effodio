@@ -20,6 +20,35 @@
   885 KB download that arrives with the speech kit and is fetched by kits already installed).
 - A word made only of a space, or a capital sharp s, is handled the same way in a search and in the index.
 
+**Locked index**
+- The index, its daily copies, the pictures kept for speed (thumbnails, faces, pages, frames) and the settings (folders,
+  the door's token) are encrypted on the disk. The index and its copies use SQLCipher (AES-256, a check on every page)
+  under a random key; the key is stored wrapped by Windows for your account (DPAPI), so a stolen or copied disk, another
+  account on the computer and a backup or cloud copy of the folder show nothing. A program running as you can still ask
+  Windows for the key, and the README says so. Pictures and the export use ChaCha20-Poly1305.
+- An index from 0.5 or earlier is locked in place the first time this version starts: a locked copy is written, read back
+  and compared table by table, and only then replaces the original, which is overwritten and deleted. Ended at any step,
+  short of room on the disk, or with another program holding the file, it loses nothing and finishes at the next start.
+  Solid-state disks, file history and cloud sync may keep older copies of the old file where no program can reach.
+- A lost key (a reset Windows account, a folder copied to another computer) is told plainly and nothing is deleted or
+  replaced: *Read my files again* moves the locked files aside whole and makes a new index. Names given to people, saved
+  searches and settings can't be made again, so Settings, Privacy saves them to one file locked by a passphrase
+  (Argon2id, ChaCha20-Poly1305) that opens on any computer, and puts them back.
+- Windows Hello can be required to open the key (off by default). The wrapping is tested; the Hello prompt itself needs a
+  person at the computer and has not been exercised.
+- The window keeps no cache or stored data of its own. Files handed to other programs (a recording as sound, the text for
+  the answering model) can't be locked: they are zeroed and deleted straight after, and swept at the next start.
+- A phrase with a quote inside it reads the same the second time (found by the query property test).
+- Proof: `bench/planted.py` plants words in files, a folder name, a saved search and the door's token, and searches the raw
+  bytes of everything Effodio wrote and the temporary folder, open, after a kill, and after a restart: none found, and
+  the same script finds them in `index.db`, `index.db-wal` and `config.json` of the version before.
+- Cost, measured on this PC, processor only. On the benchmark corpus (200 files, three runs each, alternating): search
+  p50 21.5 to 23.9 ms before and 21.6 to 21.8 after, p95 30.0 to 39.2 and 30.0 to 30.8, indexing 18.3 to 19.4 s and 18.0
+  to 22.0 s, the index 766,224 bytes and 778,512 (+1.6%), start of the search helper 16 to 25 ms and 40 to 149 ms (the
+  first includes making the key), the same recall. At 100,000 segments (synthetic vectors): loading the index takes 2.3 s
+  instead of 0.5 s, a search by meaning 40 ms instead of 38 ms, a search with a word found in every segment 1.2 s instead
+  of 0.27 s. The page check (HMAC) accounts for nearly all of that difference.
+
 **Measuring**
 - Baseline of 0.5.0 on the benchmark corpus (200 files, 584 queries with an answer, 24 without; processor only, this
   PC): recall@1 97.6%, recall@10 100%, MRR 0.985; sentences in the other language than the document 92.7% at the
