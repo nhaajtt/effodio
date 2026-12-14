@@ -13,6 +13,12 @@ type check and its build. Everything must pass. For a change to how files are re
 `scripts/eval.py` on an index of your test files (with `EFFODIO_HOME` pointing at a folder of its own) before and
 after: the share of searches whose file comes first mustn't drop.
 
+`bench/` holds a benchmark that needs no files of yours: `python bench/make_corpus.py <folder>` makes a corpus from
+nothing (documents and pictures, English and Vietnamese, with queries and their answers), and
+`python bench/run.py <folder> <path to effodio-helper.exe> --models <models folder>` reports recall@1, recall@10, MRR,
+the time of a search and the memory of the helper. `cargo run --release -p effodio-core --example scale -- <folder> 10000 100000 500000`
+reports load time, memory and search time on synthetic vectors. CI runs a small version with a stand-in embedder.
+
 ## Where to change what
 
 - **A new kind of file**: its extension in `crates/core/src/kinds.rs`, a reader in `crates/core/src/readers/`, and a

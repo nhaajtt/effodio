@@ -9,3 +9,6 @@ app/src-tauri/binaries/
 app/src-tauri/libraries/
 .wrangler/
 app/src-tauri/models/
+fuzz/target/
+fuzz/corpus/
+fuzz/artifacts/

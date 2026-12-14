@@ -7,7 +7,7 @@ use unicode_normalization::{char::is_combining_mark, UnicodeNormalization};
 fn fold_char(c: char, out: &mut String) {
     match c {
         'đ' | 'Đ' => out.push('d'),
-        'ß' => out.push_str("ss"),
+        'ß' | 'ẞ' => out.push_str("ss"),
         _ => {
             for part in std::iter::once(c).nfd() {
                 if !is_combining_mark(part) {

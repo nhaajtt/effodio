@@ -105,6 +105,11 @@ pub fn parse_date(value: &str, now: f64, end: bool) -> Option<f64> {
     Some(next as f64 * 86_400.0 - 1.0)
 }
 
+/// Words separated by single spaces, whatever kind of space there was.
+fn squash(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
 /// Splits on spaces, keeping "quoted words" together (the quotes stay on the token).
 fn tokens(input: &str) -> Vec<String> {
     let mut out = Vec::new();
@@ -196,10 +201,10 @@ pub fn parse(input: &str, now: f64) -> Query {
             }
         }
         if token.len() > 2 && token.starts_with('"') && token.ends_with('"') {
-            let phrase = token.trim_matches('"').trim();
+            let phrase = squash(token.trim_matches('"'));
             if !phrase.is_empty() {
-                query.phrases.push(phrase.to_string());
-                words.push(phrase.to_string());
+                query.phrases.push(phrase.clone());
+                words.push(phrase);
             }
             continue;
         }
@@ -210,7 +215,11 @@ pub fn parse(input: &str, now: f64) -> Query {
                 continue;
             }
         }
-        words.push(token.replace('"', ""));
+        // An unclosed quote carries the spaces after it into the token: what is only space is no word.
+        let word = squash(&token.replace('"', ""));
+        if !word.is_empty() {
+            words.push(word);
+        }
     }
     query.text = words.join(" ");
     query

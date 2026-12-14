@@ -1,5 +1,39 @@
 # Changes
 
+## Unreleased
+
+**Trust**
+- `in:` names whole folders: `in:downloads` no longer finds files in `old-downloads` or `downloads2`.
+- Copies of pictures: no limit of 20,000 pictures any more, and the time no longer grows with the square of the
+  number of pictures. Files over 256 MB are told apart by size and by their first and last bytes, and read whole
+  only when another file looks the same.
+- A model file that already has its final name is no longer taken for the right one: its SHA-256 is worked out once,
+  remembered with its size and time of change, and worked out again when either changes. A wrong one is replaced.
+- Pictures kept for speed (thumbnails, faces, video frames, pages) are written whole or not at all, and one cut short
+  by a crash is made again.
+- The index is checked each time it is opened for long work, copied once a day (the last three copies are kept in
+  `Backups`), and put back from a copy, with a message, when it is found damaged. The damaged file is kept.
+- Changing the model of an existing index is one step: a stop in the middle changes nothing.
+- The search door's token stops working after 90 days; Settings says so and makes a new one. The door no longer ends
+  the app on an odd connection.
+- Spoken words: silence, hiss and music give no invented words any more (Whisper's own speech finder, Silero VAD, a
+  885 KB download that arrives with the speech kit and is fetched by kits already installed).
+- A word made only of a space, or a capital sharp s, is handled the same way in a search and in the index.
+
+**Measuring**
+- Baseline of 0.5.0 on the benchmark corpus (200 files, 584 queries with an answer, 24 without; processor only, this
+  PC): recall@1 97.6%, recall@10 100%, MRR 0.985; sentences in the other language than the document 92.7% at the
+  first place; a search takes 19 ms at the median and 27 ms at the 95th percentile; the helper peaks at 275 MB; 11 of
+  the 24 questions with no answer still got a strong result. This version gives the same numbers.
+- Search on synthetic vectors (768 numbers each, three segments to a file): 10,000 segments load at once and gain 18 MB
+  with a search at 3 ms; 100,000 gain 160 MB, 33 ms; 500,000 take 2.3 s to load, gain 781 MB, 158 ms. A search that
+  also has a word found in every segment takes 252 ms at 100,000 and 1.2 s at 500,000; a rare word costs nothing extra.
+- `bench/`: a generated corpus (no private or third-party files) with 608 queries in English and Vietnamese, and the
+  commands that report recall, MRR, speed and memory; `cargo run --release -p effodio-core --example scale` does the
+  same for 10,000 to 500,000 segments. A small version without the model runs in CI.
+- Tests: property tests for the readers and parsers, a test that ends the index writer at random moments, a test that
+  opens an index made by 0.5.0, and fuzz targets for each reader, the query parser and the door's request parser.
+
 ## 0.5.0
 
 **A new look**

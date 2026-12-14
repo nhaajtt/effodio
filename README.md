@@ -105,7 +105,8 @@ already installed), installs it for the current user and opens it ready, with an
 terminals. For each file it shows what it is, who made it
 and under what licence, where it comes from, and a bar with the size, speed and time left; each is checked against the
 SHA-256 written into the script before it's used. A download that's cut off goes on where it stopped next time, and
-files already here aren't downloaded again. Run it again to update.
+files already here aren't downloaded again. A file that is already there is checked once, and again whenever its size
+or time of change differs from the last time. Run it again to update.
 
 **Where the files come from.** Effodio's own copy at `effodio.nhaajt.com/models/` when it has the file, else the place its makers
 publish it (Hugging Face, GitHub). The app checks the size and SHA-256 of every file whatever its source, so neither has
@@ -183,7 +184,7 @@ curl -H "Authorization: Bearer <token>" "http://127.0.0.1:47600/search?q=lightho
 ```
 
 After that: only this computer can reach it (it listens on 127.0.0.1, never on the network); every request needs the
-token from Settings; it answers `GET /search` and `GET /status` and nothing else; it can't change or read your
+token from Settings (a token works for 90 days, then Settings offers a new one); it answers `GET /search` and `GET /status` and nothing else; it can't change or read your
 files, only return what a search returns (paths, excerpts, places).
 
 ## Checking it

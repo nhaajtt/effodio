@@ -236,7 +236,7 @@ const KIND_WORDS: &[(&str, FileKind)] = &[
 /// Whether `path` (folded) lies in a folder that `wanted` (folded) names: whole folder names, one after another, among
 /// the folders above the file. "downloads" is not "old-downloads" nor "downloads2"; "photos/2024" is a folder inside one
 /// called photos. A space and an underscore count as the same.
-pub(crate) fn in_folder(path: &str, wanted: &str) -> bool {
+pub fn in_folder(path: &str, wanted: &str) -> bool {
     fn parts(text: &str) -> Vec<String> {
         text.split(['\\', '/']).filter(|part| !part.is_empty()).map(|part| part.replace('_', " ")).collect()
     }

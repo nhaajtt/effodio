@@ -5,8 +5,9 @@
 use crate::App;
 use anyhow::Result;
 use effodio_core::config;
+use effodio_core::request::{parameter, read_request, same};
 use serde_json::{json, Value};
-use std::io::{BufRead, BufReader, Read, Write};
+use std::io::{Read, Write};
 use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -53,34 +54,6 @@ fn seconds_now() -> u64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
 }
 
-/// Compares without stopping at the first difference, so timing says nothing about the token.
-fn same(a: &[u8], b: &[u8]) -> bool {
-    a.len() == b.len() && a.iter().zip(b).fold(0u8, |sum, (x, y)| sum | (x ^ y)) == 0
-}
-
-fn percent_decode(text: &str) -> String {
-    let bytes = text.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut index = 0;
-    while index < bytes.len() {
-        match bytes[index] {
-            b'+' => out.push(b' '),
-            b'%' if index + 2 < bytes.len() && text.is_char_boundary(index + 1) && text.is_char_boundary(index + 3) => {
-                match u8::from_str_radix(&text[index + 1..index + 3], 16) {
-                    Ok(byte) => {
-                        out.push(byte);
-                        index += 2;
-                    }
-                    Err(_) => out.push(b'%'),
-                }
-            }
-            other => out.push(other),
-        }
-        index += 1;
-    }
-    String::from_utf8_lossy(&out).into_owned()
-}
-
 fn respond(stream: &mut TcpStream, status: &str, body: &Value) {
     let body = body.to_string();
     let _ = write!(
@@ -96,33 +69,14 @@ fn handle(app: &AppHandle, stream: &mut TcpStream, settings: &config::Door) {
     let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
     let _ = stream.set_write_timeout(Some(Duration::from_secs(30)));
     let Ok(clone) = stream.try_clone() else { return };
-    let mut reader = BufReader::new(clone.take(16 * 1024));
-    let mut request_line = String::new();
-    if reader.read_line(&mut request_line).is_err() {
-        return;
-    }
-    let (mut authorized, mut host_ok) = (false, false);
-    loop {
-        let mut line = String::new();
-        match reader.read_line(&mut line) {
-            Ok(0) | Err(_) => break,
-            Ok(_) if line.trim().is_empty() => break,
-            Ok(_) => {}
-        }
-        let Some((name, value)) = line.split_once(':') else { continue };
-        let value = value.trim();
-        match name.trim().to_ascii_lowercase().as_str() {
-            "authorization" => {
-                authorized =
-                    value.strip_prefix("Bearer ").is_some_and(|given| same(given.as_bytes(), token.as_bytes()));
-            }
-            // A web page that points another name at 127.0.0.1 sends that name here.
-            "host" => host_ok = value == format!("127.0.0.1:{port}") || value == format!("localhost:{port}"),
-            _ => {}
-        }
-    }
-    let mut parts = request_line.split_whitespace();
-    let (method, target) = (parts.next().unwrap_or_default(), parts.next().unwrap_or_default());
+    let Some(request) = read_request(clone) else { return };
+    let authorized = request.bearer.as_deref().is_some_and(|given| same(given.as_bytes(), token.as_bytes()));
+    // A web page that points another name at 127.0.0.1 sends that name here.
+    let host_ok = request
+        .host
+        .as_deref()
+        .is_some_and(|host| host == format!("127.0.0.1:{port}") || host == format!("localhost:{port}"));
+    let (method, target) = (request.method.as_str(), request.target.as_str());
     if !host_ok {
         return respond(stream, "403 Forbidden", &json!({"error": "unknown host"}));
     }
@@ -140,13 +94,7 @@ fn handle(app: &AppHandle, stream: &mut TcpStream, settings: &config::Door) {
         return respond(stream, "405 Method Not Allowed", &json!({"error": "the door only reads"}));
     }
     let (path, query) = target.split_once('?').unwrap_or((target, ""));
-    let parameter = |name: &str| -> Option<String> {
-        query
-            .split('&')
-            .filter_map(|pair| pair.split_once('='))
-            .find(|(key, _)| *key == name)
-            .map(|(_, v)| percent_decode(v))
-    };
+    let parameter = |name: &str| parameter(query, name);
     let shared = app.state::<App>();
     match path {
         "/search" => {
@@ -230,16 +178,9 @@ mod tests {
     }
 
     #[test]
-    fn tokens_and_decoding() {
+    fn tokens_are_long_and_different() {
         let (a, b) = (new_token().unwrap(), new_token().unwrap());
         assert_eq!(a.len(), 64);
         assert_ne!(a, b);
-        assert!(same(a.as_bytes(), a.as_bytes()));
-        assert!(!same(a.as_bytes(), b.as_bytes()));
-        assert!(!same(b"short", b"longer"));
-        assert_eq!(percent_decode("dog+on+the%20beach%21"), "dog on the beach!");
-        assert_eq!(percent_decode("h%C3%B3a+%C4%91%C6%A1n"), "hóa đơn");
-        assert_eq!(percent_decode("100%"), "100%");
-        assert_eq!(percent_decode("a%zzb"), "a%zzb");
     }
 }

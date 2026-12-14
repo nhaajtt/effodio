@@ -7,6 +7,7 @@ pub mod kinds;
 pub mod near;
 pub mod query;
 pub mod readers;
+pub mod request;
 pub mod rules;
 pub mod search;
 pub mod store;

@@ -1,6 +1,6 @@
-# What can be checked on a clean machine: formatting, the engine's lints and tests, the interface, and
-# known vulnerabilities. The helper and the app link against llama.cpp, which is built locally
-# (scripts/build-llama.cmd); scripts/check.ps1 covers them before a release.
+# Formatting, lints and tests of every crate, the small benchmark, the interface, known vulnerabilities and a short
+# fuzzing run of each reader and parser. Nothing here needs a secret, a private file, a model download or a graphics
+# card. The helper and the app link against llama.cpp, which the "native" job builds from its pinned tag (cached).
 name: CI
 
 on:
@@ -25,8 +25,85 @@ jobs:
         run: cargo fmt --all --check
       - name: Lint
         run: cargo clippy -p effodio-core -p effodio-faces --all-targets --locked -- -D warnings
-      - name: Tests
+      - name: Tests (unit, property, kill-point and upgrade tests)
         run: cargo test -p effodio-core -p effodio-faces --locked
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: "3.12"
+      - name: Small benchmark (generated corpus, stand-in embedder, no model)
+        shell: bash
+        run: |
+          python -m pip install pillow==11.3.0
+          python bench/make_corpus.py "$RUNNER_TEMP/bench"
+          EFFODIO_BENCH_CORPUS="$RUNNER_TEMP/bench" cargo test -p effodio-core --locked --test bench_small -- --nocapture
+      - name: Search at scale (synthetic vectors, 10,000 segments)
+        run: cargo run --release --locked -p effodio-core --example scale -- "$env:RUNNER_TEMP/scale" 10000
+
+  # The helper and the app: llama.cpp is built from its pinned tag, with the patch, and cached by what it is built from.
+  native:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+        with:
+          toolchain: stable
+          components: clippy
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: app/package-lock.json
+      - name: llama.cpp (cache)
+        id: llama
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: vendor/llama-cpu
+          key: llama-b11461-cpu-${{ hashFiles('scripts/llama-no-logits.patch', 'scripts/build-llama.cmd') }}
+      - uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756 # v1
+        if: steps.llama.outputs.cache-hit != 'true'
+      - name: llama.cpp (build)
+        if: steps.llama.outputs.cache-hit != 'true'
+        shell: cmd
+        run: |
+          git clone --depth 1 --branch b11461 https://github.com/ggml-org/llama.cpp vendor\llama.cpp
+          git -C vendor\llama.cpp apply ..\..\scripts\llama-no-logits.patch
+          cmake -S vendor\llama.cpp -B vendor\llama-build-cpu -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=cl -DCMAKE_CXX_COMPILER=cl -DBUILD_SHARED_LIBS=ON -DGGML_BACKEND_DL=ON -DGGML_CPU_ALL_VARIANTS=ON -DGGML_NATIVE=OFF -DLLAMA_BUILD_MTMD=ON -DLLAMA_BUILD_COMMON=OFF -DLLAMA_BUILD_TOOLS=OFF -DLLAMA_BUILD_SERVER=OFF -DLLAMA_BUILD_EXAMPLES=OFF -DLLAMA_BUILD_TESTS=OFF -DLLAMA_BUILD_APP=OFF -DLLAMA_BUILD_UI=OFF -DLLAMA_OPENSSL=OFF -DLLAMA_CURL=OFF
+          cmake --build vendor\llama-build-cpu --config Release
+          mkdir vendor\llama-cpu\bin vendor\llama-cpu\lib vendor\llama-cpu\include
+          for /r vendor\llama-build-cpu %%f in (*.dll) do copy /y "%%f" vendor\llama-cpu\bin\ >nul
+          for /r vendor\llama-build-cpu %%f in (llama.lib mtmd.lib ggml.lib ggml-base.lib) do copy /y "%%f" vendor\llama-cpu\lib\ >nul
+          copy /y vendor\llama.cpp\include\llama.h vendor\llama-cpu\include\ >nul
+          copy /y vendor\llama.cpp\ggml\include\*.h vendor\llama-cpu\include\ >nul
+          copy /y vendor\llama.cpp\tools\mtmd\mtmd.h vendor\llama-cpu\include\ >nul
+      - name: Interface (the app embeds it)
+        working-directory: app
+        run: |
+          npm ci
+          npx vite build
+      - name: Lint
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - name: Tests
+        run: cargo test --workspace --locked
+
+  # Each reader of foreign files and each parser of foreign text or requests, for a minute, from nothing.
+  fuzz:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [office, pdf, image, markup, query, request]
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # nightly
+        with:
+          toolchain: nightly
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          workspaces: fuzz
+      - run: cargo install cargo-fuzz --locked
+      - run: cargo fuzz run ${{ matrix.target }} -- -max_total_time=60 -max_len=65536 -rss_limit_mb=2048
+        working-directory: fuzz
 
   interface:
     runs-on: windows-latest
