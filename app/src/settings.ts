@@ -143,6 +143,7 @@ export async function mountSettings(container: HTMLElement): Promise<void> {
     // The door
     const door = settings.door;
     const address = `http://127.0.0.1:${door.port}/search?q=…`;
+    const doorExpired = door.token_made > 0 && Date.now() / 1000 > door.token_made + 90 * 86400;
     const doorDetails = door.enabled
       ? [
           h("div.field", h("div.label", h("span", t("settings.door.address")), h("small", address))),
@@ -151,6 +152,13 @@ export async function mountSettings(container: HTMLElement): Promise<void> {
             h("div.label", h("span", t("settings.door.token")), h("small", `${door.token.slice(0, 10)}…${door.token.slice(-6)}`)),
             h("button.button", { type: "button", onclick: () => void navigator.clipboard.writeText(door.token).then(() => toast(t("action.copied"))) }, t("settings.door.copy")),
           ),
+          doorExpired
+            ? h(
+                "div.field",
+                h("div.label", h("span", t("settings.door.expired")), h("small", t("settings.door.expired.body"))),
+                h("button.button", { type: "button", onclick: () => void save((draft) => (draft.door.token = ""), true) }, t("settings.door.renew")),
+              )
+            : null,
           h("pre", `curl -H "Authorization: Bearer <token>" "http://127.0.0.1:${door.port}/search?q=lighthouse+at+dusk"`),
         ]
       : [];

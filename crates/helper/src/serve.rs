@@ -13,7 +13,6 @@ use effodio_core::query::{self, Query};
 use effodio_core::readers::{images, media, Picture};
 use effodio_core::rusqlite::OptionalExtension as _;
 use effodio_core::search::{Searcher, Settings};
-use effodio_core::store::Store;
 use effodio_embed::{Device, Embedder};
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
@@ -26,6 +25,9 @@ use std::time::{Duration, Instant};
 const IDLE: Duration = Duration::from_secs(600);
 /// The encoders for pictures and sound take about 0.8 GB: they go this long after their last use.
 const MEDIA_IDLE: Duration = Duration::from_secs(120);
+
+/// What the helper has to tell when it starts: the index was damaged and was put back.
+pub static STARTED_NOTE: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
 
 pub struct Session {
     searcher: Searcher,
@@ -92,7 +94,15 @@ fn now() -> f64 {
 
 impl Session {
     pub fn open(database: &Path, config: Config) -> Result<Session> {
-        let store = Store::open(database)?;
+        let (store, recovered) = effodio_core::guard::open_guarded(database)?;
+        if let Some(recovery) = recovered {
+            *STARTED_NOTE.lock().unwrap() = Some(recovery.message);
+        } else {
+            let file = database.to_path_buf();
+            std::thread::spawn(move || {
+                let _ = effodio_core::guard::backup_if_due(&file, crate::BACKUP_EVERY);
+            });
+        }
         store.claim_vector_source(&vector_source())?;
         // Saved searches remember the newest file they had been shown.
         let _ = store.db.execute("ALTER TABLE collections ADD COLUMN mark INTEGER NOT NULL DEFAULT 0", []);
@@ -574,7 +584,7 @@ pub fn run(database: &Path, config: Config) -> Result<()> {
             }
         }
     });
-    emit(&json!({"event": "ready"}));
+    emit(&json!({"event": "ready", "note": STARTED_NOTE.lock().unwrap().take()}));
     let mut last = Instant::now();
     loop {
         match receiver.recv_timeout(Duration::from_secs(20)) {

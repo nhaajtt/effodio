@@ -54,8 +54,14 @@ pub fn get_config() -> Config {
 pub fn set_config(app: AppHandle, settings: Config) -> Result<Config, String> {
     let before = Config::load();
     let mut settings = settings;
-    if settings.door.enabled && settings.door.token.len() < 24 {
-        settings.door.token = door::new_token();
+    if settings.door.enabled {
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+        if settings.door.token.len() < 24 {
+            settings.door.token = door::new_token().map_err(text)?;
+            settings.door.token_made = now;
+        } else if settings.door.token_made == 0 {
+            settings.door.token_made = now;
+        }
     }
     // A shortcut Windows refuses isn't saved; the rest is.
     let hotkey = apply(&app, &settings, Some(&before));

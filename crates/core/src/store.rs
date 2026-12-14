@@ -3,7 +3,7 @@
 
 use crate::kinds::{FileKind, Modality, SegmentKind};
 use crate::text;
-use anyhow::{Context, Result};
+use anyhow::{bail, Context, Result};
 use rusqlite::{params, Connection, OptionalExtension};
 use std::path::{Path, PathBuf};
 
@@ -161,21 +161,39 @@ impl Store {
     /// Makes sure every vector in the index came from `source` (the model, its revision, the vector version). An
     /// index made by another one is emptied, so its files are read again. Returns whether it was.
     pub fn claim_vector_source(&self, source: &str) -> Result<bool> {
-        match self.meta("vector_source")? {
-            Some(current) if current == source => Ok(false),
-            Some(_) => {
-                self.db.execute_batch(
-                    "DELETE FROM fts; DELETE FROM segments;
-                     UPDATE files SET state = 'pending', progress = 0, error = NULL, indexed_at = NULL;",
-                )?;
-                self.set_meta("vector_source", source)?;
-                Ok(true)
-            }
-            None => {
-                self.set_meta("vector_source", source)?;
-                Ok(false)
+        self.claim_vector_source_with(source, usize::MAX)
+    }
+
+    /// As `claim_vector_source`; `crash_after` stops after that many steps, as a power cut would (for tests). All the
+    /// steps are one transaction, so a stop in the middle changes nothing.
+    fn claim_vector_source_with(&self, source: &str, crash_after: usize) -> Result<bool> {
+        let current = self.meta("vector_source")?;
+        if current.as_deref() == Some(source) {
+            return Ok(false);
+        }
+        let emptied = current.is_some();
+        let empty = [
+            "DELETE FROM fts; DELETE FROM segments;",
+            "UPDATE files SET state = 'pending', progress = 0, error = NULL, indexed_at = NULL;",
+        ];
+        let remember = "INSERT INTO meta(key, value) VALUES('vector_source', ?1) ON CONFLICT(key) DO UPDATE SET value = excluded.value";
+        let transaction = self.db.unchecked_transaction()?;
+        let mut done = 0;
+        if emptied {
+            for step in empty {
+                if done >= crash_after {
+                    bail!("stopped after {done} steps");
+                }
+                transaction.execute_batch(step)?;
+                done += 1;
             }
         }
+        if done >= crash_after {
+            bail!("stopped after {done} steps");
+        }
+        transaction.execute(remember, [source])?;
+        transaction.commit()?;
+        Ok(emptied)
     }
 
     /// Records what the crawler saw: new files and changed ones become pending, and files of `roots` that are gone
@@ -463,6 +481,38 @@ mod tests {
 
     fn seen(path: &str, size: u64) -> Seen {
         Seen { path: path.into(), root: "C:\\root".into(), kind: FileKind::Doc, size, modified: 100.0 }
+    }
+
+    #[test]
+    fn changing_the_model_is_all_or_nothing() {
+        for crash_after in 0..3 {
+            let folder = tempfile::tempdir().unwrap();
+            let mut store = Store::open(&folder.path().join("index.db")).unwrap();
+            store.reconcile(&[], &[seen("C:\\root\\a.txt", 5)]).unwrap();
+            let row = store.file_by_path("C:\\root\\a.txt").unwrap().unwrap();
+            let mut segment = Segment::new(SegmentKind::Chunk, Modality::Text);
+            segment.text = Some("harbour tide tables".into());
+            store.save(row.id, "a", &[segment], &Default::default(), "done", 0, None, true).unwrap();
+            assert!(!store.claim_vector_source("model-one").unwrap());
+            let state = |store: &Store| -> (i64, i64, String, Option<String>) {
+                (
+                    store.db.query_row("SELECT COUNT(*) FROM segments", [], |r| r.get(0)).unwrap(),
+                    store.db.query_row("SELECT COUNT(*) FROM files WHERE state = 'done'", [], |r| r.get(0)).unwrap(),
+                    store
+                        .db
+                        .query_row("SELECT COUNT(*) FROM fts WHERE fts MATCH 'harbour'", [], |r| r.get::<_, i64>(0))
+                        .unwrap()
+                        .to_string(),
+                    store.meta("vector_source").unwrap(),
+                )
+            };
+            let before = state(&store);
+            assert!(store.claim_vector_source_with("model-two", crash_after).is_err());
+            assert_eq!(state(&store), before, "stopped after {crash_after} steps");
+            assert!(store.claim_vector_source("model-two").unwrap());
+            let after = state(&store);
+            assert_eq!((after.0, after.1, after.3.as_deref()), (0, 0, Some("model-two")));
+        }
     }
 
     #[test]

@@ -71,7 +71,7 @@ export interface Config {
   only_on_power: boolean;
   paused: boolean;
   setup_done: boolean;
-  door: { enabled: boolean; port: number; token: string };
+  door: { enabled: boolean; port: number; token: string; token_made: number };
 }
 
 export interface IndexState {

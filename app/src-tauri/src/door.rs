@@ -41,11 +41,16 @@ impl Drop for Done {
     }
 }
 
-/// 32 random bytes as hex, from the system's generator.
-pub fn new_token() -> String {
+/// 32 random bytes as hex, from the system's generator. An error when the system has none: no token is better than a
+/// guessable one.
+pub fn new_token() -> Result<String> {
     let mut bytes = [0u8; 32];
-    getrandom::getrandom(&mut bytes).expect("the system has a random generator");
-    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+    getrandom::getrandom(&mut bytes).map_err(|error| anyhow::anyhow!("no random numbers from the system: {error}"))?;
+    Ok(bytes.iter().map(|byte| format!("{byte:02x}")).collect())
+}
+
+fn seconds_now() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
 }
 
 /// Compares without stopping at the first difference, so timing says nothing about the token.
@@ -86,10 +91,12 @@ fn respond(stream: &mut TcpStream, status: &str, body: &Value) {
     );
 }
 
-fn handle(app: &AppHandle, stream: &mut TcpStream, token: &str, port: u16) {
+fn handle(app: &AppHandle, stream: &mut TcpStream, settings: &config::Door) {
+    let (token, port) = (settings.token.as_str(), settings.port);
     let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
     let _ = stream.set_write_timeout(Some(Duration::from_secs(30)));
-    let mut reader = BufReader::new(stream.try_clone().expect("a socket can be cloned").take(16 * 1024));
+    let Ok(clone) = stream.try_clone() else { return };
+    let mut reader = BufReader::new(clone.take(16 * 1024));
     let mut request_line = String::new();
     if reader.read_line(&mut request_line).is_err() {
         return;
@@ -121,6 +128,13 @@ fn handle(app: &AppHandle, stream: &mut TcpStream, token: &str, port: u16) {
     }
     if !authorized {
         return respond(stream, "401 Unauthorized", &json!({"error": "send the token as 'Authorization: Bearer …'"}));
+    }
+    if settings.expired(seconds_now()) {
+        return respond(
+            stream,
+            "401 Unauthorized",
+            &json!({"error": "this token has expired; make a new one in Effodio's settings"}),
+        );
     }
     if method != "GET" {
         return respond(stream, "405 Method Not Allowed", &json!({"error": "the door only reads"}));
@@ -158,7 +172,7 @@ impl Door {
         let listener = TcpListener::bind(SocketAddr::from((Ipv4Addr::LOCALHOST, settings.port)))?;
         listener.set_nonblocking(true)?;
         let stop = Arc::new(AtomicBool::new(false));
-        let (token, port, stopped) = (settings.token.clone(), settings.port, stop.clone());
+        let (settings, stopped) = (settings.clone(), stop.clone());
         let busy = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let listening = std::thread::spawn(move || {
             while !stopped.load(Ordering::Relaxed) {
@@ -172,12 +186,12 @@ impl Door {
                             continue;
                         }
                         let _ = stream.set_nonblocking(false);
-                        let (app, token, busy) = (app.clone(), token.clone(), busy.clone());
+                        let (app, settings, busy) = (app.clone(), settings.clone(), busy.clone());
                         busy.fetch_add(1, Ordering::Relaxed);
                         std::thread::spawn(move || {
                             // Counted out however the request ends, a panic included.
                             let _done = Done(busy);
-                            handle(&app, &mut stream, &token, port);
+                            handle(&app, &mut stream, &settings);
                             let _ = stream.flush();
                             let mut rest = [0u8; 64];
                             let _ = stream.set_read_timeout(Some(Duration::from_millis(50)));
@@ -217,7 +231,7 @@ mod tests {
 
     #[test]
     fn tokens_and_decoding() {
-        let (a, b) = (new_token(), new_token());
+        let (a, b) = (new_token().unwrap(), new_token().unwrap());
         assert_eq!(a.len(), 64);
         assert_ne!(a, b);
         assert!(same(a.as_bytes(), a.as_bytes()));

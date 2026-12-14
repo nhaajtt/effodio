@@ -80,11 +80,24 @@ pub struct Door {
     pub port: u16,
     #[serde(default)]
     pub token: String,
+    /// When the token was made, in seconds since 1970 (0 for one made before this was written down).
+    #[serde(default)]
+    pub token_made: u64,
+}
+
+impl Door {
+    /// How long a token works.
+    pub const TOKEN_DAYS: u64 = 90;
+
+    /// The token has been in use for longer than it may be.
+    pub fn expired(&self, now: u64) -> bool {
+        self.token_made != 0 && now > self.token_made + Door::TOKEN_DAYS * 86_400
+    }
 }
 
 impl Default for Door {
     fn default() -> Door {
-        Door { enabled: false, port: default_port(), token: String::new() }
+        Door { enabled: false, port: default_port(), token: String::new(), token_made: 0 }
     }
 }
 
@@ -238,6 +251,15 @@ impl Speed {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_door_token_expires_after_ninety_days() {
+        let door = Door { token: "t".repeat(64), token_made: 1_000_000, ..Door::default() };
+        assert!(!door.expired(1_000_000 + 89 * 86_400));
+        assert!(door.expired(1_000_000 + 91 * 86_400));
+        // One made before the time was written down is stamped when next saved, not refused.
+        assert!(!Door { token_made: 0, ..door }.expired(u64::MAX));
+    }
 
     #[test]
     fn settings_round_trip_and_fill_in_defaults() {

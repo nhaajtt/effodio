@@ -49,6 +49,9 @@ impl Embed for Model {
     }
 }
 
+/// The index is copied when its newest copy is older than this.
+pub const BACKUP_EVERY: std::time::Duration = std::time::Duration::from_secs(24 * 3600);
+
 /// What every vector in an index must have come from.
 pub fn vector_source() -> String {
     format!("embeddinggemma-2@{}/q8_0/v{}", &effodio_embed::files::REVISION[..12], effodio_embed::VECTOR_VERSION)
@@ -149,7 +152,12 @@ fn index(arguments: &Arguments) -> Result<()> {
     if arguments.get("detached").is_none() {
         listen(stop.clone(), pause.clone());
     }
-    let mut store = Store::open(&arguments.database())?;
+    let (mut store, recovered) = effodio_core::guard::open_guarded(&arguments.database())?;
+    if let Some(recovery) = recovered {
+        emit(&json!({"event": "note", "note": recovery.message}));
+    } else if let Err(error) = effodio_core::guard::backup_if_due(&arguments.database(), BACKUP_EVERY) {
+        emit(&json!({"event": "note", "note": format!("backup of the index: {error:#}")}));
+    }
     if store.claim_vector_source(&vector_source())? {
         emit(&json!({"event": "reset", "reason": "the index was made by another model version"}));
     }

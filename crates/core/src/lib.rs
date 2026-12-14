@@ -1,5 +1,6 @@
 pub mod config;
 pub mod crawler;
+pub mod guard;
 pub mod indexer;
 pub mod insight;
 pub mod kinds;
