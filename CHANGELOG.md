@@ -27,6 +27,10 @@
 - In a narrow window the places in the top bar show a soft edge and an arrow on the side where more are, and the arrows
   can be reached with the keyboard.
 - On the map, a name never lies on a card, and cards are made smaller instead of lying on each other.
+- On the map no card is cut by the edge of the window any more and no two cards touch, at any window size (the cards'
+  own rectangles are used, not the distance between their middles); the card under the pointer stays whole in the window.
+- A question that is longer than the two lines it is given (it ends in "…") is the name of its field, as well as its
+  tooltip, so the whole of it can be reached.
 - A question too long for one line above the results, for instance with the detail panel open in a narrow window, shows on up to two lines instead of being cut at the first.
 
 **Calm and fast**

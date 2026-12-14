@@ -524,6 +524,7 @@ function fitQuestion(frame: HTMLElement, line: HTMLElement, input: HTMLInputElem
   const fit = () => {
     const found = frame.getAttribute("data-view") === "found";
     input.title = found ? input.value : "";
+    input.setAttribute("aria-label", t("search.placeholder"));
     delete line.dataset.wrap;
     if (!canvas || !found || !input.value) return void line.style.removeProperty("--fit");
     const style = getComputedStyle(input);
@@ -535,6 +536,8 @@ function fitQuestion(frame: HTMLElement, line: HTMLElement, input: HTMLInputElem
       line.dataset.wrap = "2";
       const mirrored = line.querySelector(".mirror span");
       if (mirrored) mirrored.textContent = input.value;
+      // Two lines end in "…" when the question is longer: the whole of it is what the field is called, and what its tooltip says.
+      input.setAttribute("aria-label", `${t("search.placeholder")}: ${input.value}`);
       return void line.style.setProperty("--fit", "24px");
     }
     const size = Math.floor(Math.min(36, wanted));

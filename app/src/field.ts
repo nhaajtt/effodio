@@ -5,6 +5,7 @@
 import * as api from "./api";
 import { Kind } from "./api";
 import { Instances } from "./instances";
+import { cardOf, geometry, inside, WIDE, type Dot, type Geometry } from "./layout";
 import { clock, fileName } from "./ui";
 
 export interface Point {
@@ -54,8 +55,6 @@ const SMALL = 128;
 const BIG = 640;
 const BIGS = 14;
 const STRIDE = 12;
-/** The map is wider than it is high, as the window is. */
-const WIDE = 1.5;
 
 const VERTEX = `#version 300 es
 precision highp float;
@@ -150,7 +149,6 @@ export class Field {
   /** The places of files that haven't been read yet. */
   private empty: Tile[] = [];
   /** The ties of files whose places on the map haven't been worked out yet. */
-  private placed = 0;
   private unsettled: [number, number, number][] | null = null;
   onHover: (tile: Tile | null) => void = () => {};
   onPick: (tile: Tile | null) => void = () => {};
@@ -322,7 +320,6 @@ export class Field {
     [...this.tiles].sort((a, b) => b.modified - a.modified || a.file - b.file).forEach((tile, order) => (tile.order = order));
     // Settling the map takes a moment: only when it's looked at.
     this.unsettled = links;
-    this.placed = this.tiles.filter((tile) => !tile.unplaced).length;
     if (this.place === "map") this.settle();
     for (const tile of arrived) {
       const [x, y, w, h, z] = this.spot(tile);
@@ -377,6 +374,7 @@ export class Field {
       tile.hx = ((tile.x - sx.middle) / sx.half) * WIDE;
       tile.hy = (tile.y - sy.middle) / sy.half;
     }
+    this.shaped++;
     if (tiles.length > 1400) return;
     const start = tiles.map((tile) => [tile.hx, tile.hy]);
     const apart = Math.min(0.42, Math.sqrt((4 * WIDE) / tiles.length) * 0.94);
@@ -412,6 +410,7 @@ export class Field {
         tile.hy = clamp(tile.hy + (start[index][1] - tile.hy) * 0.02, -1, 1);
       });
     }
+    this.shaped++;
   }
 
   // ---- The places
@@ -467,32 +466,23 @@ export class Field {
     }
   }
 
-  /** How far each placed tile is from its nearest neighbour on the map at zoom 1 (it grows with the zoom), so that cards
-   *  can be kept from lying on each other. Worked out again only when the size of the window or the tiles change. */
-  private apart(tile: Tile): number {
-    const { width: W, height: H } = this;
-    const key = `${W}x${H}:${this.inset}:${this.tiles.length}`;
-    if (this.apartKey !== key) {
-      this.apartKey = key;
-      this.apartBy.clear();
-      const room = W - this.inset;
-      const across = ((room - 70) * 0.47) / WIDE;
-      const scale = Math.min(across, (H - 190) * 0.47);
-      const wide = Math.min(across, scale * 1.4);
-      const points = this.tiles.filter((one) => one.file >= 0 && !one.unplaced).map((one) => ({ one, x: one.hx * wide, y: one.hy * scale }));
-      points.sort((a, b) => a.x - b.x);
-      for (let i = 0; i < points.length; i++) {
-        let best = Infinity;
-        for (let j = i - 1; j >= 0 && points[i].x - points[j].x < best; j--) best = Math.min(best, Math.hypot(points[i].x - points[j].x, points[i].y - points[j].y));
-        for (let j = i + 1; j < points.length && points[j].x - points[i].x < best; j++) best = Math.min(best, Math.hypot(points[i].x - points[j].x, points[i].y - points[j].y));
-        this.apartBy.set(points[i].one, best);
-      }
+  /** Where the points of the map lie and how large each card may be so that none lies on another or is cut by the edge of
+   *  the window (see `geometry`). Worked out again only when the size of the window or the tiles change. */
+  private shape(): { g: Geometry; at: Map<Tile, number>; dots: Dot[] } {
+    const room = this.width - this.inset;
+    const key = `${room}x${this.height}:${this.tiles.length}:${this.shaped}`;
+    if (this.shapeKey !== key) {
+      this.shapeKey = key;
+      const tiles = this.tiles.filter((one) => one.file >= 0 && !one.unplaced);
+      const dots = tiles.map((one) => ({ hx: one.hx, hy: one.hy, ratio: one.ratio }));
+      this.shapeOf = { g: geometry(dots, room, this.height), at: new Map(tiles.map((one, index) => [one, index])), dots };
     }
-    return this.apartBy.get(tile) ?? Infinity;
+    return this.shapeOf!;
   }
 
-  private apartKey = "";
-  private apartBy = new Map<Tile, number>();
+  private shapeKey = "";
+  private shaped = 0;
+  private shapeOf: { g: Geometry; at: Map<Tile, number>; dots: Dot[] } | null = null;
 
   private spot(tile: Tile): Spot {
     const { width: W, height: H } = this;
@@ -501,18 +491,18 @@ export class Field {
     const room = W - this.inset;
     if (this.place === "map") {
       if (tile.file < 0 || tile.unplaced) return [room / 2, H / 2, 0, 0, -1, 0, 0];
-      const across = ((room - 70) * 0.47) / WIDE;
-      const scale = Math.min(across, (H - 190) * 0.47) * this.zoom;
-      // A wide window lets the map out sideways.
-      const wide = Math.min(across * this.zoom, scale * 1.4);
-      const base = clamp(Math.sqrt((room * H) / Math.max(1, this.placed)) * 0.6, 13, 96);
+      const { g, at, dots } = this.shape();
       const focus = this.hovered ?? this.focus;
       const near = !focus || tile === focus || focus.ties.includes(tile);
-      // A card is no wider than the gap to its nearest neighbour (a little over, at most), so cards do not pile up.
-      const cap = Math.max(14, 1.1 * this.apart(tile) * this.zoom);
-      const [w, h] = sides(Math.min(base * Math.pow(this.zoom, 0.8), 340, cap) * (tile === focus ? 1.5 : 1));
+      const index = at.get(tile);
+      if (index === undefined) return [room / 2, H / 2, 0, 0, -1, 0, 0];
+      const card = cardOf(dots, g, index, { room, height: H, zoom: this.zoom, panX: this.panX, panY: this.panY });
+      // The card that is looked at is larger than the rest, and stays wholly in the window.
+      const grown = tile === focus ? 1.5 : 1;
+      const [w, h] = [card.w * grown, card.h * grown];
+      const place = tile === focus ? inside({ ...card, w, h }, room, H) : card;
       const depth = tile === focus ? 2 : near && focus ? 1 : 0;
-      return [room / 2 + this.panX + tile.hx * wide, H / 2 + 22 + this.panY + tile.hy * scale, w, h, depth, this.hidden.has(tile.kind) ? 0 : 1, near ? 0 : 0.9];
+      return [place.x, place.y, w, h, depth, this.hidden.has(tile.kind) ? 0 : 1, near ? 0 : 0.9];
     }
     const [a, b, , d] = tile.chance;
     // The words at the left keep their place.
@@ -627,7 +617,7 @@ export class Field {
       const [x, y, w, h] = this.spot(tile);
       cards.push([x - w / 2, y - h / 2, w, h]);
     }
-    const onCard = (x: number, y: number, w: number, h: number) => cards.some(([a, b, c, d]) => x < a + c + 4 && x + w + 4 > a && y < b + d + 4 && y + h + 4 > b);
+    const onCard = (x: number, y: number, w: number, h: number) => cards.some(([a, b, c, d]) => x < a + c + 8 && x + w + 8 > a && y < b + d + 8 && y + h + 8 > b);
     for (const { files, element } of this.labels) {
       const members = files.map((file) => this.byFile.get(file)).filter((tile): tile is Tile => !!tile && !this.hidden.has(tile.kind));
       const [w, h] = [element.offsetWidth || 90, element.offsetHeight || 30];
@@ -755,6 +745,7 @@ export class Field {
       image.src = url;
       await image.decode();
       tile.ratio = clamp(image.naturalWidth / image.naturalHeight, 0.45, 2.4);
+      this.shaped++;
       return image;
     } catch {
       return sheet(tile, tile.ratio, side);
