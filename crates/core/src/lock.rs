@@ -124,6 +124,8 @@ fn write_locked_copy(source: &Path, target: &Path, key: &Key, busy: Duration) ->
     std::fs::remove_file(target).ok();
     let plain = Connection::open(source).with_context(|| format!("can't open {}", source.display()))?;
     plain.busy_timeout(busy)?;
+    // Sorting for the new indexes would spill into plain temporary files otherwise.
+    plain.execute_batch("PRAGMA temp_store = MEMORY;")?;
     let exported = (|| -> Result<()> {
         plain.execute_batch(&format!("ATTACH DATABASE '{}' AS locked KEY \"{}\";", sql_text(target), key.pragma()))?;
         plain.query_row("SELECT sqlcipher_export('locked')", [], |_| Ok(()))?;

@@ -2,6 +2,7 @@ use aws_lc_sqlcipher as _;
 pub mod config;
 pub mod crawler;
 pub mod guard;
+pub mod hello;
 pub mod indexer;
 pub mod insight;
 pub mod kinds;
