@@ -98,7 +98,14 @@ fn best_of(files: &[Value]) -> (Value, Vec<&'static str>) {
     let measures: Vec<_> = files
         .iter()
         .zip(&bytes)
-        .map(|(file, size)| file["info"].as_str().and_then(|info| effodio_core::best::from_info(info, *size)))
+        .map(|(file, size)| {
+            // The record's info comes as an object, or as text in older rows.
+            let info = match &file["info"] {
+                Value::String(text) => text.clone(),
+                other => other.to_string(),
+            };
+            effodio_core::best::from_info(&info, *size)
+        })
         .collect();
     let choice = effodio_core::best::choose(&measures, &bytes);
     (files[choice.index]["file"].clone(), choice.why.iter().map(|why| why.code()).collect())
@@ -726,4 +733,26 @@ pub fn run(database: &Path, config: Config) -> Result<()> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::best_of;
+    use serde_json::json;
+
+    fn file(id: i64, size: u64, info: serde_json::Value) -> serde_json::Value {
+        json!({"file": id, "size": size, "info": info})
+    }
+
+    #[test]
+    fn the_best_of_a_group_reads_the_info_of_a_record_as_an_object_or_as_text() {
+        let sharp =
+            json!({"width": 4000, "height": 3000, "sharp": 400.0, "spread": 2000.0, "clip": 0.0, "blocks": 0.0});
+        let soft = json!({"width": 4000, "height": 3000, "sharp": 40.0, "spread": 2000.0, "clip": 0.0, "blocks": 0.0});
+        for as_text in [false, true] {
+            let wrap = |value: &serde_json::Value| if as_text { json!(value.to_string()) } else { value.clone() };
+            let (keep, why) = best_of(&[file(1, 3_000_000, wrap(&soft)), file(2, 3_000_000, wrap(&sharp))]);
+            assert_eq!((keep, why), (json!(2), vec!["sharper"]), "info as text: {as_text}");
+        }
+    }
 }
