@@ -34,6 +34,9 @@ pub fn ask(app: AppHandle, request: Value) -> Result<Value, String> {
                 | "faces_of"
                 | "face_name"
                 | "answers"
+                | "exposed_rescan"
+                | "exposed_reveal"
+                | "exposed_recycle"
                 | "update_check"
                 | "people_merge"
         )

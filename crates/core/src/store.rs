@@ -157,6 +157,8 @@ impl Store {
         db.pragma_update(None, "synchronous", "NORMAL")?;
         db.pragma_update(None, "foreign_keys", "ON")?;
         db.execute_batch(SCHEMA)?;
+        db.execute_batch(crate::exposed::SCHEMA)?;
+        db.execute_batch(crate::assistants::SCHEMA)?;
         Ok(Store { db, file: file.to_path_buf() })
     }
 

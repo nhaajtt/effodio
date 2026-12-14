@@ -111,6 +111,9 @@ pub struct Config {
     /// Read the text in pictures and scans.
     #[serde(default = "yes")]
     pub ocr: bool,
+    /// Look in the files for private data lying open (card numbers, keys, passwords) and list where.
+    #[serde(default = "yes")]
+    pub exposed: bool,
     /// `auto` (what the speed check found faster), `cpu` or `gpu`.
     #[serde(default = "default_device")]
     pub device: String,

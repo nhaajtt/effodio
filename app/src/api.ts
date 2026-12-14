@@ -71,6 +71,7 @@ export interface Config {
   roots: Root[];
   rules: { skip_folders: string[]; skip_extensions: string[]; skip_kinds: Kind[] };
   ocr: boolean;
+  exposed: boolean;
   device: "auto" | "cpu" | "gpu";
   hotkey: string;
   theme: "system" | "light" | "dark";

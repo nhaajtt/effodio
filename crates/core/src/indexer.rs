@@ -47,6 +47,8 @@ pub const FRAME_BUDGET: usize = 70;
 pub struct Options {
     /// Read the text in pictures and scanned pages (Windows' OCR), for exact words.
     pub ocr: bool,
+    /// Look at the text of each file for private data lying open (`exposed`).
+    pub exposed: bool,
     /// How much of a long file the first pass reads.
     pub first_pages: usize,
     pub first_passages: usize,
@@ -66,6 +68,7 @@ impl Default for Options {
     fn default() -> Options {
         Options {
             ocr: true,
+            exposed: true,
             first_pages: 30,
             first_passages: 40,
             first_seconds: 30.0 * 60.0,
@@ -123,6 +126,8 @@ struct Read {
     info: Map<String, Value>,
     /// `Some(progress)`: more is left for the later pass, from there.
     more: Option<i64>,
+    /// The text of the file in the pieces `exposed::pieces` gives: looked at for private data.
+    pieces: Vec<String>,
 }
 
 pub struct Indexer<'a, E: Embed> {
@@ -296,6 +301,7 @@ impl<'a, E: Embed> Indexer<'a, E> {
                 };
                 let mut info = file.info.clone();
                 info.extend(read.info);
+                let places = (self.options.exposed && !later).then(|| crate::exposed::scan_pieces(&read.pieces));
                 self.store.save(
                     file.id,
                     &search_name(path),
@@ -306,6 +312,9 @@ impl<'a, E: Embed> Indexer<'a, E> {
                     hash.as_deref(),
                     !later,
                 )?;
+                if let Some(places) = places {
+                    crate::exposed::set(&self.store.db, file.id, &file.path, file.size, file.modified, &places)?;
+                }
                 summary.indexed += 1;
                 on_event(Event::File {
                     path: file.path.clone(),
@@ -393,7 +402,9 @@ impl<'a, E: Embed> Indexer<'a, E> {
             words.text = Some(read);
             segments.push(words);
         }
-        Ok(Read { segments, info, more: None })
+        let pieces =
+            segments.iter().find(|s| s.kind == SegmentKind::Ocr).and_then(|s| s.text.clone()).into_iter().collect();
+        Ok(Read { segments, info, more: None, pieces })
     }
 
     /// Embeds the texts of `segments` that have words (each with the document prompt), in batches.
@@ -481,7 +492,7 @@ impl<'a, E: Embed> Indexer<'a, E> {
         let mut info = Map::new();
         info.insert("pages".into(), pages.into());
         let more = (!later && until < pages.min(self.options.max_pages)).then_some(until as i64);
-        Ok(Read { segments, info, more })
+        Ok(Read { segments, info, more, pieces: texts })
     }
 
     fn document(&mut self, path: &Path, file: &FileRow, later: bool) -> Result<Read> {
@@ -520,7 +531,7 @@ impl<'a, E: Embed> Indexer<'a, E> {
         let mut info = Map::new();
         info.insert("passages".into(), total.into());
         let more = (!later && until < total.min(self.options.max_passages)).then_some(until as i64);
-        Ok(Read { segments, info, more })
+        Ok(Read { segments, info, more, pieces: parts.into_iter().map(|part| part.text).collect() })
     }
 
     /// The seconds a pass covers: (from, until).
@@ -593,7 +604,7 @@ impl<'a, E: Embed> Indexer<'a, E> {
             bail!("the recording is silent");
         }
         let more = (!later && until < probe.duration.min(self.options.max_seconds)).then_some(until as i64);
-        Ok(Read { segments, info: Self::media_info(&probe), more })
+        Ok(Read { segments, info: Self::media_info(&probe), more, pieces: Vec::new() })
     }
 
     fn video(&mut self, path: &Path, file: &FileRow, later: bool) -> Result<Read> {
@@ -636,7 +647,7 @@ impl<'a, E: Embed> Indexer<'a, E> {
             return Err(anyhow!("nothing to see or hear in the video"));
         }
         let more = (!later && until < duration.min(self.options.max_seconds)).then_some(until as i64);
-        Ok(Read { segments, info: Self::media_info(&probe), more })
+        Ok(Read { segments, info: Self::media_info(&probe), more, pieces: Vec::new() })
     }
 }
 
@@ -848,5 +859,101 @@ mod tests {
         assert!(summary.stopped);
         assert_eq!(summary.indexed, 2);
         assert_eq!(store.counts().unwrap().pending, 3);
+    }
+
+    const CARD: &str = "4539 1488 0343 6467";
+
+    fn with_a_card(folder: &Path) -> (Store, i64) {
+        fs::create_dir_all(folder.join("files")).unwrap();
+        fs::write(
+            folder.join("files").join("bank.txt"),
+            format!("Bank details.\nmy visa card: {CARD} exp 11/28\nThanks.\n"),
+        )
+        .unwrap();
+        fs::write(folder.join("files").join("other.txt"), "Nothing private in here at all, only the weather.\n")
+            .unwrap();
+        let (store, _, _) = indexed(folder, Options { ocr: false, ..Default::default() });
+        let id = store.db.query_row("SELECT id FROM exposed", [], |r| r.get(0)).unwrap();
+        (store, id)
+    }
+
+    #[test]
+    fn a_finding_has_no_value_and_the_value_is_read_again_from_the_file() {
+        let folder = tempfile::tempdir().unwrap();
+        let (store, id) = with_a_card(folder.path());
+        let rows = crate::exposed::list(&store.db, false).unwrap();
+        assert_eq!((rows.len(), rows[0].kind.as_str(), rows[0].line), (1, "card", 2));
+        // Nothing the table holds is the number or a piece of it.
+        let all: String = store
+            .db
+            .query_row("SELECT group_concat(kind || level || why || piece || start || len || line || size || mtime) FROM exposed", [], |r| r.get(0))
+            .unwrap();
+        assert!(!all.contains("4539") && !all.contains("6467") && !all.contains("0343"));
+        assert_eq!(crate::exposed::reveal_finding(&store.db, id, false).unwrap(), Ok(CARD.to_string()));
+    }
+
+    #[test]
+    fn a_file_that_changed_or_moved_shows_nothing_and_is_not_recycled() {
+        let folder = tempfile::tempdir().unwrap();
+        let (store, id) = with_a_card(folder.path());
+        let path = folder.path().join("files").join("bank.txt");
+        let recycled = std::cell::RefCell::new(Vec::new());
+        let bin = |p: &Path| -> Result<()> {
+            recycled.borrow_mut().push(p.to_path_buf());
+            Ok(())
+        };
+        // Changed since it was looked at.
+        let original = fs::read_to_string(&path).unwrap();
+        fs::write(&path, format!("{original}One more line.\n")).unwrap();
+        assert_eq!(crate::exposed::reveal_finding(&store.db, id, false).unwrap(), Err("changed"));
+        assert_eq!(crate::exposed::recycle_finding(&store.db, id, &bin).unwrap(), Err("changed"));
+        // Moved away.
+        let moved = folder.path().join("files").join("moved.txt");
+        fs::rename(&path, &moved).unwrap();
+        assert_eq!(crate::exposed::reveal_finding(&store.db, id, false).unwrap(), Err("moved"));
+        assert_eq!(crate::exposed::recycle_finding(&store.db, id, &bin).unwrap(), Err("moved"));
+        // Another file put in its place.
+        fs::write(&path, "A different file with the same name.\n").unwrap();
+        assert_eq!(crate::exposed::recycle_finding(&store.db, id, &bin).unwrap(), Err("changed"));
+        assert!(recycled.borrow().is_empty(), "nothing may be touched");
+        assert!(moved.exists() && path.exists());
+    }
+
+    #[test]
+    fn recycling_takes_exactly_the_one_file_and_only_while_it_is_unchanged() {
+        let folder = tempfile::tempdir().unwrap();
+        let (store, id) = with_a_card(folder.path());
+        let seen = std::cell::RefCell::new(Vec::new());
+        let bin = |p: &Path| -> Result<()> {
+            seen.borrow_mut().push(p.to_path_buf());
+            Ok(())
+        };
+        let done = crate::exposed::recycle_finding(&store.db, id, &bin).unwrap();
+        assert_eq!(done, Ok(folder.path().join("files").join("bank.txt").to_string_lossy().into_owned()));
+        assert_eq!(seen.borrow().len(), 1);
+        assert!(folder.path().join("files").join("other.txt").exists());
+    }
+
+    #[test]
+    fn not_a_problem_is_remembered_while_the_file_is_the_same() {
+        let folder = tempfile::tempdir().unwrap();
+        let (mut store, id) = with_a_card(folder.path());
+        crate::exposed::dismiss(&store.db, id, true).unwrap();
+        assert_eq!(crate::exposed::counts(&store.db).unwrap(), (0, 0));
+        // The file is looked at again, unchanged: still not a problem.
+        let row: (i64, String, i64, f64) = store
+            .db
+            .query_row("SELECT id, path, size, mtime FROM files WHERE path LIKE '%bank.txt'", [], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+            })
+            .unwrap();
+        let places = crate::exposed::scan_pieces(&crate::exposed::pieces(Path::new(&row.1), FileKind::Doc, None));
+        assert_eq!(places.len(), 1);
+        crate::exposed::set(&store.db, row.0, &row.1, row.2 as u64, row.3, &places).unwrap();
+        assert_eq!(crate::exposed::counts(&store.db).unwrap(), (0, 0));
+        // The file changed (new size): it is looked at as new.
+        crate::exposed::set(&store.db, row.0, &row.1, row.2 as u64 + 5, row.3, &places).unwrap();
+        assert_eq!(crate::exposed::counts(&store.db).unwrap(), (1, 1));
+        let _ = &mut store;
     }
 }

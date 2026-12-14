@@ -22,7 +22,7 @@ desktop (i9-14900KS, Windows 11) that other jobs used at the same time, so times
 The "strong" mark was relative to the best result only, so the best result of a question about nothing was always
 strong. It now also needs the meaning to be close (cosine 0.69 or more with the question) or every word of the question
 to be in the result. The value 0.69 is the lowest first-result cosine among the 584 questions with an answer (0.693);
-no question without an answer reaches above 0.685. A sentence is shown as an answer when its score is at least 0.75,
+no question without an answer reaches above 0.685. A sentence is shown as an answer when its score is at least 0.73 (0.75 before Vietnamese was measured),
 the point where on this set 99% of the questions with an answer keep one and 78% of those without lose it (on English
 XQuAD: 99% and 64%).
 The times differ because the runs happened under different machine load; they are not a claim of a faster search.
@@ -45,7 +45,64 @@ English (894 questions with an answer, 296 without):
 | questions without an answer met with "nothing good enough" | 14 | 193 |
 | questions with an answer met with "nothing good enough" | 0 | 11 |
 
-VIETNAMESE_TABLE
+### Vietnamese XQuAD, split by article
+
+The 48 articles of Vietnamese XQuAD were split in two by article (so no paragraph is in both): the first 24 (632
+questions, 476 with an answer) were used to look at the thresholds, the second 24 (558 questions, 418 with an answer)
+were kept unseen and read once. Each run writes one row per question to disk and resumes where it stopped.
+
+| | English (all) | Vietnamese, first half | Vietnamese, second half (unseen) |
+|---|---|---|---|
+| right file first | 0.95 | 0.947 | 0.947 |
+| right sentence given first | 0.80 | 0.761 | 0.742 |
+| questions with an answer called strong (cosine 0.69) | 0.946 | 0.958 | 0.952 |
+| questions without an answer called strong | see above | 67 of 156 | 87 of 140 |
+| "nothing good enough" rule at 0.75: with an answer keeps one / without an answer loses it | 0.988 / 0.652 | 0.924 / 0.840 | 0.933 / 0.764 |
+| the same at 0.73 (now in use) | 0.997 / 0.517 | 0.968 / 0.737 | 0.957 / 0.643 |
+
+The English threshold 0.75 is worse for Vietnamese: 7 to 8% of Vietnamese questions with an answer were told "nothing
+good enough", against about 1% in English. The strong mark (0.69) holds for Vietnamese as it is. One value that serves
+both better is 0.73: Vietnamese with an answer lose 4 to 3% instead of 7%, English 0.3% instead of 1.2%, and what is
+paid is that fewer questions without an answer are met with "nothing good enough" (English 52% instead of 65%,
+Vietnamese 64 to 74% instead of 76 to 84%). The value was chosen on the first half and the English set; on the unseen
+half it gives 0.957 and 0.643, close to the first half. A wrong answer shown is worse than silence only for the owner
+to judge; the setting trades one for the other and no value removes both. The rows of the second half were produced
+by a build that still had 0.75, and the 0.73 row is computed from the saved scores of the same rows, not from a new run.
+
+## Exposed: private data lying open (`crates/core/tests/exposed.rs`, `cargo test -p effodio-core --test exposed -- --nocapture`)
+
+A corpus is generated from a fixed seed: for each kind, short made-up notes that hold one planted value (a card number
+with a valid checksum and issuer prefix, an IBAN with valid check digits, a social security number, a Vietnamese ID, a
+token of a known shape, a private key block, a seed phrase made from random entropy, a password line), some with a word
+about it nearby, some written in groups, and 10% of the cards, social security numbers and ID numbers written bare, with
+no word near them (the rules leave those on purpose, so recall for those three kinds is capped at 0.90 by design).
+Negatives are the things that look alike: order and tracking numbers that even pass the card checksum, ISBN, EAN and UPC,
+phone lists, hashes (also one named like a key), random digits, timestamps, sample keys, cards, IBANs, social security
+numbers and seed phrases from documentation, near misses (wrong province, invalid social security areas, a private key
+header with no body, a certificate, a UUID), twelve random words of the seed list, and talk about passwords with no
+password in it.
+
+The rules were written while looking at seed 7. The numbers below are from seed 987654321, run once afterwards, 500
+planted values per kind:
+
+| kind | found | false alarms | missed | precision | recall |
+|---|---|---|---|---|---|
+| card numbers | 450 | 0 | 50 | 1.000 | 0.900 |
+| IBAN | 500 | 3 | 0 | 0.994 | 1.000 |
+| US social security numbers | 450 | 0 | 50 | 1.000 | 0.900 |
+| Vietnamese ID numbers | 450 | 0 | 50 | 1.000 | 0.900 |
+| keys and tokens | 497 | 0 | 3 | 1.000 | 0.994 |
+| private key files | 500 | 0 | 0 | 1.000 | 1.000 |
+| seed phrases | 500 | 6 | 0 | 0.988 | 1.000 |
+| passwords in notes | 500 | 0 | 0 | 1.000 | 1.000 |
+
+The three false IBANs are random country-code-plus-digits strings that pass the 1-in-97 checksum by chance; the six
+false seed phrases are runs of twelve random words of the list that pass its 4-bit checksum (1 in 16). Nine false
+alarms in all, in 3,500 negative documents, and none for order numbers, ISBN, phone lists, hashes, sample keys or
+random digits. This is a generated corpus written by the same hand as the rules:
+perfect lines (passwords, private keys) say the corpus is easy there, not that real files are. Real notes hold card
+numbers in forms this corpus does not (spaced oddly, split over lines, read by OCR with a wrong digit); a number read
+with a wrong digit fails its checksum and is missed. Recordings and videos are not looked at.
 
 ## Time at scale (`crates/core/examples/scale`, release, locked index, synthetic vectors)
 
@@ -69,6 +126,6 @@ benchmark (no word reaches the 500 floor).
 
 - XQuAD paragraphs are short and clean; real files are not. The numbers say how the method behaves, not how many of
   your questions it will answer.
-- The 0.69 value was chosen on the repository questions it is reported on. The 0.75 value was chosen looking at both
-  the repository questions and the English XQuAD questions; no set was kept apart for it, so the "after" columns are
+- The 0.69 value was chosen on the repository questions it is reported on. The 0.73 value was chosen looking at the repository questions, the English XQuAD questions and the first half of
+  the Vietnamese ones; no set was kept apart for it, so the "after" columns are
   not a test on unseen data.

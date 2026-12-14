@@ -217,6 +217,49 @@ python scripts/smoke.py                  # everything the app asks of the helper
 Your data is in `%LOCALAPPDATA%\app.effodio.search`: the model, the index, the settings and a cache of thumbnails.
 Uninstalling with "Delete the application data" ticked removes it.
 
+## Exposed: private data lying open
+
+Effodio looks in your own files, on this computer, for things that look like private data and lists where they are:
+card numbers, bank account numbers (IBAN), US social security numbers, Vietnamese ID numbers, keys and tokens, private key
+files, seed phrases and passwords in notes. The rules are fixed (checksums, shapes, and words nearby); nothing is
+learned and nothing leaves the computer. A finding says what a place looks like and where, never that it is certain.
+
+- The value is not stored anywhere: not in the index, a log, a file name or a picture. It is read again from the file
+  when you press Show, and hidden again after 30 seconds, or when you leave the page or the window.
+- Nothing is changed by itself. You can show the file in its folder, mark a place "not a problem" (remembered while the
+  file stays the same), or move that one file to the Recycle Bin after a question. If the file changed or moved since
+  it was found, nothing is done.
+- It reads the text Effodio already reads (documents, PDF text, text in pictures). Recordings and videos are not looked at.
+- Measured, per kind, on a generated corpus with hard negatives: docs/BENCHMARK.md. Real files are messier than a
+  generated corpus; the numbers say how the rules behave, not how many of your own secrets they find.
+
+## Assistants, with your permission
+
+An assistant (an AI program, a script) can be allowed to read some of your files through a local server that speaks the
+Model Context Protocol over standard input and output. It is off until you add one:
+
+```
+effodio-helper assistant add --name "Reader" --folder "D:\Notes\Garden" --days 30
+```
+
+It prints an id and a secret once. The assistant's program is started as `effodio-helper mcp --assistant <id>` with the
+secret in the environment variable `EFFODIO_ASSISTANT_SECRET`. `assistant list`, `off`, `on`, `remove`, `log` and
+`clear-log` manage it. What can reach what:
+
+- The assistant can reach: the text of the files inside the folders you named for it, found through Effodio's index.
+  Read-only. Three tools (search, read, list), fixed descriptions, answers cut to a few thousand characters, at most 30
+  requests a minute. File text comes back marked as untrusted data.
+- It cannot reach: any other folder, however the path is written (links, junctions, `..`, other letter case, short names,
+  Unicode forms, `\\?\` and share paths, alternate streams, device names, hard links to files outside); files with an
+  Exposed finding or not yet looked at; folders left out of the index. A refusal is always the same sentence, so
+  nothing tells a missing file from one outside the grant. The path is judged on the real path at the moment of reading.
+- Switching an assistant off, removing it, or reaching its end date stops it at its very next request, also in the middle
+  of a connection. The secret is stored only as a hash. No network port is opened.
+- The log of what it asked and which files it got is kept in the locked index and can be emptied.
+- Not covered: a program that runs as you can read your disk without asking Effodio. The grant limits what an
+  assistant gets by asking this server, nothing more.
+- Tested with the official MCP client library for Python over standard input and output (`bench/assistants_matrix.py`).
+
 ## Privacy
 
 Effodio works on your computer and keeps what it learns there.

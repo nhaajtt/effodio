@@ -15,12 +15,13 @@ import { togglePalette } from "./palette";
 import { statusLine } from "./panel";
 import { facesOf, mountPeople } from "./people";
 import { asHit, fly, report, Sheet, Tile, tileOf, Wall } from "./results";
+import { mountExposed } from "./exposed";
 import { mountSettings } from "./settings";
 import { mountSetup } from "./setup";
 import { mountTidy } from "./tidy";
 import { day, fileName, folderOf, h, icon, number, toast } from "./ui";
 
-type View = "search" | "map" | "duplicates" | "tidy" | "albums" | "people" | "ask" | "thread" | "settings" | "setup";
+type View = "search" | "map" | "duplicates" | "tidy" | "albums" | "people" | "ask" | "exposed" | "thread" | "settings" | "setup";
 
 interface Collection {
   id: number;
@@ -61,7 +62,7 @@ export async function mountWindow(root: HTMLElement): Promise<void> {
   })();
 
   // ---- The bar along the top: the places, and the window's own buttons. Dragging it moves the window.
-  const places: [View, string][] = [["search", t("nav.search")], ["map", t("nav.map")], ["albums", t("nav.albums")], ["people", t("nav.people")], ["ask", t("nav.ask")], ["tidy", t("nav.tidy")]];
+  const places: [View, string][] = [["search", t("nav.search")], ["map", t("nav.map")], ["albums", t("nav.albums")], ["people", t("nav.people")], ["ask", t("nav.ask")], ["tidy", t("nav.tidy")], ["exposed", t("nav.exposed")]];
   const links = new Map<View, HTMLElement>(places.map(([name, label]) => [name, h("button", { type: "button", onclick: () => (name === "search" ? home() : go(name)) }, label)]));
   const gear = h("button", { type: "button", title: t("nav.settings"), "aria-label": t("nav.settings"), onclick: () => go("settings") }, icon("settings", 18));
   links.set("settings", gear);
@@ -266,6 +267,9 @@ export async function mountWindow(root: HTMLElement): Promise<void> {
         break;
       case "ask":
         void mountAsk(room);
+        break;
+      case "exposed":
+        void mountExposed(room);
         break;
       case "tidy":
       case "duplicates":

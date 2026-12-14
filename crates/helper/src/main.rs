@@ -8,10 +8,12 @@
 //!   effodio-helper model            download the model files (progress as JSON lines)
 //!   effodio-helper status           what's in the index
 
+mod exposed;
 mod faces;
 mod fetch;
 mod keep;
 mod kits;
+mod mcp;
 mod model;
 #[cfg(windows)]
 mod path;
@@ -192,7 +194,7 @@ fn index(arguments: &Arguments) -> Result<()> {
     emit(&json!({"event": "loading"}));
     let mut model = Model(open_model(false, device(&config))?);
     emit(&json!({"event": "loaded", "gpu": model.0.gpu, "backends": Embedder::backends()}));
-    let options = Options { ocr: config.ocr, ..Options::default() };
+    let options = Options { ocr: config.ocr, exposed: config.exposed, ..Options::default() };
     let mut indexer = Indexer { store: &mut store, embed: &mut model, options, stop: &stop, pause: &pause };
     indexer.run(|event: Event| emit(&serde_json::to_value(&event).unwrap_or_default()))?;
     Ok(())
@@ -233,7 +235,7 @@ fn touch(arguments: &Arguments) -> Result<()> {
     }
     let pause = AtomicBool::new(false);
     let mut model = Model(open_model(false, device(&config))?);
-    let options = Options { ocr: config.ocr, ..Options::default() };
+    let options = Options { ocr: config.ocr, exposed: config.exposed, ..Options::default() };
     let mut indexer = Indexer { store: &mut store, embed: &mut model, options, stop: &stop, pause: &pause };
     indexer.run(|event: Event| emit(&serde_json::to_value(&event).unwrap_or_default()))?;
     Ok(())
@@ -384,6 +386,8 @@ fn main() {
         "index" => index(&rest),
         "touch" => touch(&rest),
         "serve" => serve::run(&rest.database(), rest.config()),
+        "mcp" => mcp::run(&arguments, &rest.database()),
+        "assistant" => mcp::manage(&arguments, &rest.database()),
         "search" => search(&rest),
         "speed" => speed::run(rest.get("quick").is_some()),
         "speed-gpu" => speed::gpu_child(rest.get("quick").is_some()),

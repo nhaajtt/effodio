@@ -24,6 +24,8 @@
 - The 2.5 GB chat model (Gemma 3) and "Ask your files" are gone; the first start of this version offers to remove
   what they left on the disk. "Answers in your own words" takes its place: it shows exact sentences from your files,
   opened at their place, and says so when nothing is good enough. It never writes text of its own.
+- Whether "nothing is good enough" is shown is now decided on English and Vietnamese together (0.73 instead of 0.75
+  closeness): numbers in docs/BENCHMARK.md.
 - Every result says in plain words why it was found: the words it holds, whether its meaning is close, the name, the
   filters.
 - "Strong" no longer means "best of this list": a text result needs a close meaning or all the words. On the repository
@@ -31,6 +33,27 @@
   commands and what is not claimed: docs/BENCHMARK.md.
 - A word found in nearly every segment no longer slows a search: at 500,000 segments a query with such a word took
   4.3 s (p95, locked index) and takes 0.23 s.
+
+**Exposed**
+- A new page, Exposed, lists private data lying open in your own files: card numbers (checksum and card prefix), bank
+  accounts (IBAN checksum and length), US social security numbers and Vietnamese ID numbers (with a word that says what
+  they are), keys and tokens by the shapes services issue, private key files, seed phrases (word list and checksum) and
+  passwords in notes. It says what a place looks like and where (file, line), never that it is certain.
+- The value is never written to the index, a log, a file name or a picture. It is read again from the file only when you
+  press Show, and hidden again after 30 seconds or when you leave the page or the window.
+- Nothing is changed by itself. Show in folder, Not a problem, and Move to Recycle Bin (asks first, moves exactly one
+  file, and refuses when the file changed or moved since it was found).
+- Measured on a generated corpus with hard negatives (order numbers, ISBN, phone lists, hashes, sample keys from
+  documentation, random digits); the table is in docs/BENCHMARK.md. Turn it off in the page itself; that forgets what was found.
+
+**Assistants, with your permission**
+- Off until you add one. `effodio-helper assistant add` makes an assistant with its own random secret (shown once, only
+  a hash is kept), its own folders (never "everything"), an end date, and a switch that works in the middle of a
+  connection. It speaks the Model Context Protocol over standard input and output; no network port is opened.
+- It can search, read and list the files in its folders, as text marked as untrusted data, in small pieces, at a limited
+  rate. Files with an Exposed finding, files not looked at yet, and folders left out of the index are never given.
+- A log you can read (which assistant, when, what it asked, which files it got) is kept in the locked index and can be
+  emptied.
 
 **Locked index**
 - The index, its daily copies, the pictures kept for speed (thumbnails, faces, pages, frames) and the settings (folders,

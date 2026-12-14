@@ -150,3 +150,28 @@ button.person:hover .faces { outline: 2px solid var(--ink); }
 .said .around { color: var(--soft); }
 .said mark { padding: 0 2px; border-radius: 3px; }
 .said .why { margin: 6px 0 12px; max-width: 33em; }
+
+.exposed { max-width: 880px; }
+.exposed-status { color: var(--soft); }
+.exposed-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 22px; margin: -8px 0 26px; }
+.exposed-bar > p { flex: 1 1 14em; font-weight: 520; }
+.exposed-bar .check { display: flex; align-items: center; gap: 8px; color: var(--soft); font-size: 14px; }
+.exposed-kind { margin-bottom: 34px; }
+.exposed-kind h2 { display: flex; align-items: baseline; gap: 12px; font-size: 26px; margin-bottom: 14px; }
+.exposed-kind h2 i { font-size: 15px; font-style: normal; color: var(--soft); }
+.exposed-row { display: grid; gap: 10px; padding: 16px 18px 14px; margin-bottom: 8px; background: var(--paper); }
+.exposed-row[data-ignored] { opacity: .6; }
+.exposed-what { display: grid; gap: 2px; }
+.exposed-what strong { overflow-wrap: anywhere; }
+.exposed-what small { color: var(--soft); overflow-wrap: anywhere; }
+.exposed-what p { font-size: 14px; }
+.exposed-why { color: var(--soft); }
+.exposed-value { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 14px; }
+.exposed-value:empty { display: none; }
+.exposed-value .secret { padding: 6px 10px; background: var(--ground); font-size: 17px; overflow-wrap: anywhere; user-select: all; }
+.exposed-value small { color: var(--soft); }
+.exposed-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.exposed-confirm { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 10px; padding: 10px 0 0; }
+.exposed-confirm p { flex: 1 1 100%; font-size: 14px; }
+.exposed-note { font-size: 14px; color: var(--wrong); }
+.exposed-note:empty { display: none; }

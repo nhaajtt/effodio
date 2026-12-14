@@ -296,6 +296,9 @@ impl Session {
         if let Some(answer) = crate::kits::handle(request) {
             return answer;
         }
+        if let Some(answer) = crate::exposed::handle(&mut self.searcher.store, request) {
+            return answer;
+        }
         if let Some(answer) = crate::faces::handle(&self.searcher.store, request) {
             // Names may have changed: `person:` filters read them.
             self.searcher.reload_people();

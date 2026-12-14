@@ -66,6 +66,12 @@ The model is downloaded by the app from https://huggingface.co/ggml-org/embeddin
 this repository. It is by Google DeepMind; see its model card for its license and terms of use.
 Gemma is a trademark of Google LLC.
 
+## BIP-39 word list
+
+The seed phrase check in Exposed uses the English word list of BIP-39 (https://github.com/bitcoin/bips/blob/master/bip-0039/english.txt,
+2048 words, SHA-256 2f5eed53a4727b4bf8880d8f3f199efc90e58503646d9ff8eff3a2ed3b24dbda), published under the BSD 2-clause
+license of the BIPs repository. The list is only looked words up in; no wallet code is included.
+
 ## Rust and JavaScript libraries
 
 Tauri, rusqlite and SQLite, image, pdf-extract, zip, quick-xml, rayon, half, blake3, notify, ureq, windows-rs and
