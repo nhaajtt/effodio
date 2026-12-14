@@ -14,6 +14,7 @@ permissions:
 jobs:
   engine:
     runs-on: windows-latest
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
@@ -42,6 +43,7 @@ jobs:
   # The helper and the app: llama.cpp is built from its pinned tag, with the patch, and cached by what it is built from.
   native:
     runs-on: windows-latest
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
@@ -89,6 +91,7 @@ jobs:
   # Each reader of foreign files and each parser of foreign text or requests, for a minute, from nothing.
   fuzz:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
@@ -107,6 +110,7 @@ jobs:
 
   interface:
     runs-on: windows-latest
+    timeout-minutes: 15
     defaults:
       run:
         working-directory: app
@@ -128,6 +132,7 @@ jobs:
   # RustSec advisories for every crate in Cargo.lock
   audit:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - name: Install cargo-audit
