@@ -109,7 +109,7 @@ button.person:hover .faces { outline: 2px solid var(--ink); }
 .sections .label small { display: block; max-width: 36em; margin-top: 3px; line-height: 1.45; }
 .folder-list { margin-bottom: 12px; }
 .folder { display: flex; align-items: center; gap: 18px; padding: 10px 0 10px 16px; margin-bottom: 4px; background: var(--paper); }
-.folder span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; user-select: text; }
+.folder span { flex: 1; min-width: 0; overflow-wrap: anywhere; user-select: text; }
 .folder .plain { padding-right: 16px; }
 .sections :is(input, textarea) { display: block; width: 100%; margin-bottom: 8px; padding: 10px 14px; background: var(--paper); }
 .sections textarea { min-height: 84px; resize: vertical; }
@@ -184,6 +184,7 @@ button.person:hover .faces { outline: 2px solid var(--ink); }
 .assistants { display: grid; gap: 22px; }
 .assistants h3 { margin: 12px 0 2px; font-size: 17px; }
 .assistants p { line-height: 1.6; }
+.as-explain, .as-secret, .as-row, .as-form, .as-field, .as-record { grid-template-columns: minmax(0, 1fr); }
 .as-explain { display: grid; gap: 10px; }
 .as-secret { display: grid; gap: 14px; padding: 22px 24px; background: var(--paper); }
 .as-key { display: block; padding: 12px 14px; overflow-wrap: anywhere; user-select: text; background: var(--ground); font-size: 13.5px; }
@@ -191,7 +192,7 @@ button.person:hover .faces { outline: 2px solid var(--ink); }
 .as-head { display: flex; align-items: center; gap: 18px; }
 .as-head > div { flex: 1; min-width: 0; display: grid; gap: 2px; }
 .as-record { display: grid; gap: 8px; margin: 10px 0 0; padding: 0; list-style: none; }
-.as-record time { color: var(--soft); }
+.as-record time, .as-more { color: var(--soft); }
 .as-form { display: grid; gap: 18px; padding-top: 24px; border-top: 1px solid var(--paper); }
 .as-field { display: grid; gap: 8px; }
 .as-form input[type="text"] { max-width: 420px; }
@@ -201,3 +202,4 @@ button.person:hover .faces { outline: 2px solid var(--ink); }
 
 .buttons { display: flex; flex-wrap: wrap; gap: 10px 12px; margin: 16px 0; }
 .as-buttons { display: flex; flex-wrap: wrap; gap: 10px 12px; }
+.as-secret > .button, .as-form > .button, .as-field > .button { justify-self: start; }

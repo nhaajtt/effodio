@@ -131,6 +131,7 @@ export async function mountWindow(root: HTMLElement): Promise<void> {
   const content = h("main.page");
   const aside = h("aside.sheet", { "aria-label": t("sheet.label") });
   const frame = h("div.window", bar, line, opening, front, found, content, aside, status);
+  fitQuestion(frame, line, input);
   if (field) frame.prepend(field.canvas);
   root.replaceChildren(frame);
 
@@ -493,4 +494,23 @@ export async function mountWindow(root: HTMLElement): Promise<void> {
       if (found.newer) news.append(h("button", { type: "button", onclick: () => void api.openSite("#install").catch(report) }, t("update.there", { v: found.latest })));
     }, () => {});
   }
+}
+
+/** Once answers are shown the question sits in one line next to the buttons: it gets as large as fits, so none of it is cut. */
+function fitQuestion(frame: HTMLElement, line: HTMLElement, input: HTMLInputElement): void {
+  const canvas = document.createElement("canvas").getContext("2d");
+  const fit = () => {
+    const found = frame.getAttribute("data-view") === "found";
+    input.title = found ? input.value : "";
+    if (!canvas || !found || !input.value) return void line.style.removeProperty("--fit");
+    const style = getComputedStyle(input);
+    canvas.font = `${style.fontWeight} 100px ${style.fontFamily}`;
+    const perPixel = canvas.measureText(input.value).width / 100 - 0.035 * input.value.length;
+    const room = input.getBoundingClientRect().width - 4;
+    const size = Math.floor(Math.min(36, Math.max(22, room / Math.max(perPixel, 0.1))));
+    line.style.setProperty("--fit", `${size}px`);
+  };
+  input.addEventListener("input", fit);
+  new ResizeObserver(fit).observe(input);
+  new MutationObserver(fit).observe(frame, { attributes: true, attributeFilter: ["data-view"] });
 }

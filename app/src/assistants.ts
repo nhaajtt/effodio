@@ -4,13 +4,13 @@
 
 import * as api from "./api";
 import { Assistant, Entry, daysFrom, daysLeft, endDate, entryParts, recordOf, settingsText, stateOf } from "./assistants-text";
-import { t } from "./i18n";
+import { locale, t } from "./i18n";
 import { report } from "./results";
 import { toggle } from "./settings";
 import { h, toast } from "./ui";
 
 const now = () => Math.floor(Date.now() / 1000);
-const day = (seconds: number) => new Date(seconds * 1000).toLocaleDateString(undefined, { dateStyle: "long" });
+const day = (seconds: number) => new Date(seconds * 1000).toLocaleDateString(locale === "vi" ? "vi-VN" : undefined, { dateStyle: "long" });
 
 /** One element that keeps its own state, so the page around it can be drawn again without losing a key being shown. */
 export function assistantsParts(): HTMLElement[] {
@@ -151,16 +151,18 @@ export function assistantsParts(): HTMLElement[] {
       const status =
         state === "ended" ? t("as.ended") : state === "off" ? t("as.off") : left === 1 ? t("as.ends1") : t("as.endsN", { n: left });
       const mine = recordOf(log, assistant.name);
+      const shown = mine.slice(0, 8);
       const lines = mine.length
-        ? mine.map((entry) => {
+        ? shown.map((entry) => {
             const p = entryParts(entry);
             const what = p.turnedAway
               ? t("as.turned", { why: p.turnedAway === "too many requests" ? t("as.reason.rate") : t("as.reason.off") })
               : p.got === 0 ? t("as.got0") : p.got === 1 ? t("as.got1") : t("as.gotN", { n: p.got });
             const asked = p.asked ? t("as.asked", { asked: p.asked }) : p.tool;
-            return h("li", h("time", new Date(entry.at * 1000).toLocaleString()), ` ${asked}, ${what}`);
+            return h("li", h("time", new Date(entry.at * 1000).toLocaleString(locale === "vi" ? "vi-VN" : undefined)), ` ${asked}, ${what}`);
           })
         : [h("li", t("as.record.empty"))];
+      if (mine.length > shown.length) lines.push(h("li.as-more", t("as.record.more", { shown: shown.length, n: mine.length })));
       return h("div.as-row",
         h("div.as-head",
           h("div", h("strong", assistant.name), h("small", status)),

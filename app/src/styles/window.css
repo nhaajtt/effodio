@@ -33,7 +33,7 @@
 @keyframes blink { 50% { opacity: 0; } }
 :root:lang(vi) .line { letter-spacing: -.045em; }
 .window:not([data-view="home"], [data-view="found"]) .line { display: none; }
-.window[data-view="found"] .line { top: 64px; width: calc(100vw - var(--edge) * 2); height: 60px; font-size: 36px; letter-spacing: -.035em; }
+.window[data-view="found"] .line { top: 64px; width: calc(100vw - var(--edge) * 2); height: 60px; font-size: var(--fit, 36px); letter-spacing: -.035em; }
 .window[data-view="found"].looking .line { width: calc(100vw - var(--edge) * 2 - var(--aside)); }
 .window[data-view="found"] .line ::placeholder { color: var(--soft); opacity: .5; }
 .window[data-view="found"] .tool { display: grid; place-items: center; width: 44px; height: 44px; color: var(--soft); transition: color .16s, background .16s; }
