@@ -83,6 +83,8 @@ pub const PASSAGE: usize = 1800;
 /// Cuts text into passages of up to `limit` characters, at paragraph, line or sentence ends where it can. Each
 /// passage comes with its character offset in `text`.
 pub fn passages(text: &str, limit: usize) -> Vec<(usize, String)> {
+    // A piece holds at least one character, or the loop below would never move on.
+    let limit = limit.max(1);
     let chars: Vec<char> = text.chars().collect();
     let mut out = Vec::new();
     let mut start = 0;
@@ -205,6 +207,14 @@ fn stem_equal(word: &str, term: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn passages_end_for_every_limit() {
+        for limit in 0..4 {
+            let parts = passages("one two\n\nthree", limit);
+            assert_eq!(parts.iter().map(|(_, p)| p.as_str()).collect::<String>(), "onetwothree", "limit {limit}");
+        }
+    }
 
     #[test]
     fn folding_drops_accents() {
