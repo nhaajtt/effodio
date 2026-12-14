@@ -409,11 +409,12 @@ pub fn manage(arguments: &[String], database: &Path) -> Result<()> {
             let per_minute = after("--per-minute").into_iter().next().and_then(|d| d.parse().ok()).unwrap_or(30);
             let (assistant, secret) = assistants::add(&home, &name, &folders, days, per_minute)?;
             json!({"id": assistant.id, "secret": secret, "folders": assistant.folders, "expires": assistant.expires,
-                   "command": ["mcp", "--assistant", assistant.id], "environment": {SECRET_VARIABLE: secret}})
+                   "program": std::env::current_exe().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default(),
+                   "created": assistant.created, "command": ["mcp", "--assistant", assistant.id], "environment": {SECRET_VARIABLE: secret}})
         }
         "list" => {
             let list = assistants::load(&home)?;
-            json!(list.into_iter().map(|a| json!({"id": a.id, "name": a.name, "folders": a.folders, "expires": a.expires, "enabled": a.enabled})).collect::<Vec<_>>())
+            json!(list.into_iter().map(|a| json!({"id": a.id, "name": a.name, "folders": a.folders, "expires": a.expires, "enabled": a.enabled, "created": a.created})).collect::<Vec<_>>())
         }
         "off" => json!({"found": assistants::set(&home, &id, Some(false))?}),
         "on" => json!({"found": assistants::set(&home, &id, Some(true))?}),

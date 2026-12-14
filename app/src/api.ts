@@ -189,6 +189,16 @@ export const indexRetry = () => invoke<void>("index_retry");
 export const estimate = (settings: Config) => invoke<Estimate>("estimate", { settings });
 export const modelDownload = () => invoke<void>("model_download");
 export const speedCheck = () => invoke<void>("speed_check");
+export interface AssistantAdded {
+  id: string;
+  secret: string;
+  program: string;
+}
+export const assistantsList = () => invoke<import("./assistants-text").Assistant[]>("assistants_list");
+export const assistantAdd = (name: string, folders: string[], days: number) => invoke<AssistantAdded>("assistant_add", { name, folders, days });
+export const assistantSet = (id: string, what: "on" | "off" | "remove") => invoke<{ found: boolean }>("assistant_set", { id, what });
+export const assistantLog = () => invoke<import("./assistants-text").Entry[]>("assistant_log");
+export const assistantClearLog = () => invoke<void>("assistant_clear_log");
 export const pickFolders = () => invoke<string[]>("pick_folders");
 export const pickExample = () => invoke<string | null>("pick_example");
 export const suggestedFolders = () => invoke<{ name: string; path: string; cloud: boolean }[]>("suggested_folders");

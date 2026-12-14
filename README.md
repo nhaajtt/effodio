@@ -235,6 +235,12 @@ learned and nothing leaves the computer. A finding says what a place looks like 
 
 ## Assistants, with your permission
 
+In the window: Settings > Assistants. Before the button there is a plain sentence of what the assistant will be able to
+read and until which day. The key is shown once, with the settings text to copy into the other program; it is cleared
+from the page when you press "I have copied it" or leave the page. Effodio never writes to another program's settings.
+The list shows each assistant with a switch, the days left, and its record ("asked ..., got 2 files"), which can be
+emptied. Two assistants cannot share a name, so the record tells them apart.
+
 An assistant (an AI program, a script) can be allowed to read some of your files through a local server that speaks the
 Model Context Protocol over standard input and output. It is off until you add one:
 

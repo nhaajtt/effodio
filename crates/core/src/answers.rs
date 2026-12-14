@@ -30,6 +30,76 @@ const MIN_SENTENCE: usize = 12;
 /// A line break inside a sentence (a hard-wrapped page) does not end it. The spans cover the sentences in order, with
 /// the white space between them left out.
 pub fn sentences(passage: &str) -> Vec<Span> {
+    let mut out: Vec<Span> = Vec::new();
+    let mut flow_from: Option<usize> = None;
+    let mut position = 0;
+    let flush = |out: &mut Vec<Span>, from: usize, to: usize| {
+        out.extend(flow(&passage[from..to]).into_iter().map(|s| Span { start: s.start + from, end: s.end + from }));
+    };
+    for line in passage.split_inclusive('\n') {
+        let start = position;
+        position += line.len();
+        match block_line(line) {
+            Some(inner) => {
+                if let Some(from) = flow_from.take() {
+                    flush(&mut out, from, start);
+                }
+                if let Some((a, b)) = inner {
+                    out.push(Span { start: start + a, end: start + b });
+                }
+            }
+            None => {
+                flow_from.get_or_insert(start);
+            }
+        }
+    }
+    if let Some(from) = flow_from {
+        flush(&mut out, from, passage.len());
+    }
+    out
+}
+
+/// A line of Markdown that stands by itself: a heading, a list item, a quote or a table row. `Some(None)` is a line with
+/// no words in it (the bars under a table's head); `Some(Some((a, b)))` is the words, without the mark or the bars.
+#[allow(clippy::type_complexity)]
+fn block_line(line: &str) -> Option<Option<(usize, usize)>> {
+    let lead = line.len() - line.trim_start().len();
+    let body = line.trim_end();
+    let rest = &body[lead.min(body.len())..];
+    let first = rest.chars().next()?;
+    let (mut a, mut b) = (lead, body.len());
+    match first {
+        '#' => {
+            let marks = rest.chars().take_while(|&c| c == '#').count();
+            if marks > 6 || !rest[marks..].starts_with(char::is_whitespace) {
+                return None;
+            }
+            a += marks;
+        }
+        '-' | '*' | '+' | '•' | '>' => {
+            if first != '>' && !rest[first.len_utf8()..].starts_with(char::is_whitespace) {
+                return None;
+            }
+            a += first.len_utf8();
+        }
+        '|' => {
+            a += 1;
+            if body[a..].ends_with('|') {
+                b -= 1;
+            }
+            if body[a..b].chars().all(|c| matches!(c, '-' | ':' | '|' | ' ')) {
+                return Some(None);
+            }
+        }
+        _ => return None,
+    }
+    let inner = &line[a..b];
+    let (front, back) = (inner.len() - inner.trim_start().len(), inner.len() - inner.trim_end().len());
+    let (a, b) = (a + front, b - back);
+    Some(if a < b { Some((a, b)) } else { None })
+}
+
+fn flow(passage: &str) -> Vec<Span> {
     let chars: Vec<(usize, char)> = passage.char_indices().collect();
     let mut spans: Vec<Span> = Vec::new();
     let mut from: Option<usize> = None;
@@ -238,6 +308,24 @@ mod tests {
         let parts = cut("The refund is paid within fourteen\ndays of the return reaching us, by the same\nmeans as the payment. Postage is not refunded.");
         assert_eq!(parts.len(), 2, "{parts:?}");
         assert!(parts[0].contains("fourteen\ndays"));
+    }
+
+    #[test]
+    fn headings_list_marks_and_table_bars_are_not_part_of_a_sentence() {
+        let parts = cut("# Ghi chú vườn\nCây cà chua cần tưới nước mỗi sáng sớm.\n\n- Buy tomato seeds today\n- Water the plants daily\n> A quoted line of the note\n| Item | Price |\n|---|---|\n| Tea | 4 euro |\n-5 degrees is cold. 3-4 days.");
+        assert_eq!(
+            parts,
+            [
+                "Ghi chú vườn",
+                "Cây cà chua cần tưới nước mỗi sáng sớm.",
+                "Buy tomato seeds today",
+                "Water the plants daily",
+                "A quoted line of the note",
+                "Item | Price",
+                "Tea | 4 euro",
+                "-5 degrees is cold. 3-4 days."
+            ]
+        );
     }
 
     #[test]

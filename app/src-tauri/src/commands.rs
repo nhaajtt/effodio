@@ -330,3 +330,39 @@ pub fn quit(app: AppHandle) {
     shutdown(&app);
     app.exit(0);
 }
+
+/// The assistants of this computer (never their secrets: only a fingerprint of each is kept).
+#[tauri::command(async)]
+pub fn assistants_list() -> Result<Value, String> {
+    helpers::once(&["assistant", "list"]).map_err(text)
+}
+
+/// Adds an assistant. The answer holds its secret, once; it is not logged or kept here.
+#[tauri::command(async)]
+pub fn assistant_add(name: String, folders: Vec<String>, days: u32) -> Result<Value, String> {
+    let days = days.to_string();
+    let mut arguments: Vec<&str> = vec!["assistant", "add", "--name", &name, "--days", &days];
+    for folder in &folders {
+        arguments.extend(["--folder", folder.as_str()]);
+    }
+    helpers::once(&arguments).map_err(text)
+}
+
+/// `what` is "on", "off" or "remove".
+#[tauri::command(async)]
+pub fn assistant_set(id: String, what: String) -> Result<Value, String> {
+    if !matches!(what.as_str(), "on" | "off" | "remove") {
+        return Err("unknown".into());
+    }
+    helpers::once(&["assistant", &what, &id]).map_err(text)
+}
+
+#[tauri::command(async)]
+pub fn assistant_log() -> Result<Value, String> {
+    helpers::once(&["assistant", "log"]).map_err(text)
+}
+
+#[tauri::command(async)]
+pub fn assistant_clear_log() -> Result<Value, String> {
+    helpers::once(&["assistant", "clear-log"]).map_err(text)
+}

@@ -4,6 +4,8 @@ import * as api from "./api";
 import { Config, Status } from "./api";
 import { setLanguage, t } from "./i18n";
 import { report } from "./results";
+import { assistantsParts } from "./assistants";
+import { kitCard, listening as listenSwitch } from "./kits";
 import { applyAppearance, bytes, h, number, toast } from "./ui";
 
 export function toggle(checked: boolean, onChange: (value: boolean) => void, label: string): HTMLButtonElement {
@@ -127,8 +129,10 @@ export async function mountSettings(container: HTMLElement): Promise<void> {
         })()
       : h("p", t("settings.hello.missing"));
     const plain = vault.plain_copies > 0 ? [h("p", { role: "status" }, t("settings.privacy.plain", { n: vault.plain_copies }))] : [];
-    return [h("p", t("settings.privacy.body")), ...plain, lock, h("h3", t("settings.keep")), h("p", t("settings.keep.body")), phrase, h("div", save, restore), result];
+    return [h("p", t("settings.privacy.body")), ...plain, lock, h("h3", t("settings.keep")), h("p", t("settings.keep.body")), phrase, h("div.buttons", save, restore), result];
   };
+
+  const assistants = assistantsParts();
 
   const draw = () => {
     // Folders
@@ -240,6 +244,7 @@ export async function mountSettings(container: HTMLElement): Promise<void> {
             ),
           ),
           h("div.field", h("div.label", h("span", t("settings.speed")), speedNote), measure),
+          kitCard("speech", t("kit.speech.title"), t("kit.speech"), listenSwitch),
           h(
             "div.field",
             h("div.label", h("span", t("settings.index")), h("small", indexLine)),
@@ -291,6 +296,7 @@ export async function mountSettings(container: HTMLElement): Promise<void> {
           ...doorDetails,
         ],
       ],
+      [t("as.title"), assistants],
     ];
     const places = sections.map(([title, parts]) => h("section", h("h2", title), ...parts));
     page.replaceChildren(...places, h("p.about", t("settings.about", { version: current?.version ?? "" })));

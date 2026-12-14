@@ -251,6 +251,11 @@ fn main() {
             commands::quit,
             commands::ocr_languages,
             commands::launch_target,
+            commands::assistants_list,
+            commands::assistant_add,
+            commands::assistant_set,
+            commands::assistant_log,
+            commands::assistant_clear_log,
         ])
         .setup(move |app| {
             let handle = app.handle().clone();

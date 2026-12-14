@@ -587,7 +587,7 @@ export class Field {
     if (age < 1.4 || turning || fresh || idle) this.wake();
   }
 
-  /** Puts the map's names in the middle of what they name, where there's room. */
+  /** Puts the map's names above what they name, where there's room. */
   private name(shown: number): void {
     const taken: [number, number, number, number][] = [];
     const quiet = !!(this.hovered ?? this.focus);
@@ -595,7 +595,8 @@ export class Field {
       const members = files.map((file) => this.byFile.get(file)).filter((tile): tile is Tile => !!tile && !this.hidden.has(tile.kind));
       const [w, h] = [element.offsetWidth || 90, element.offsetHeight || 30];
       const x = middle(members.map((tile) => tile.now[0])) - w / 2;
-      const y = middle(members.map((tile) => tile.now[1])) - h / 2;
+      // Above the top edge of what it names, so that it never lies on a card.
+      const y = Math.min(...members.map((tile) => { const [, top, , tall] = this.spot(tile); return top - tall / 2; }), Infinity) - h - 10;
       const clear = members.length > 2 && x > 12 && y > 130 && x + w < this.width - this.inset - 12 && y + h < this.height - 64
         && !taken.some(([a, b, c, d]) => x < a + c + 14 && x + w + 14 > a && y < b + d + 12 && y + h + 12 > b);
       element.style.opacity = clear && !quiet ? String(shown) : "0";

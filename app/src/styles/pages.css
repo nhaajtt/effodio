@@ -145,11 +145,15 @@ button.person:hover .faces { outline: 2px solid var(--ink); }
 .locked { max-width: 560px; margin: 12vh auto 0; padding: 0 24px; display: grid; gap: 14px; }
 .locked h1 { font-size: 1.5rem; }
 .locked .why { color: var(--soft); overflow-wrap: anywhere; }
-.said { margin: 28px 0 0; padding-top: 4px; }
+.ask-out { margin-top: 36px; }
+.said { margin: 0; padding: 40px 0 44px; border-top: 1px solid var(--paper); }
+.said:first-child { border-top: 0; padding-top: 8px; }
+.said .took { margin: 18px 0 0; color: var(--soft); }
+.said .button { margin-top: 22px; }
 .said .answer { margin-top: 0; }
 .said .around { color: var(--soft); }
 .said mark { padding: 0 2px; border-radius: 3px; }
-.said .why { margin: 6px 0 12px; max-width: 33em; }
+.said .why { margin: 10px 0 0; max-width: 33em; }
 
 .exposed { max-width: 880px; }
 .exposed-status { color: var(--soft); }
@@ -175,3 +179,25 @@ button.person:hover .faces { outline: 2px solid var(--ink); }
 .exposed-confirm p { flex: 1 1 100%; font-size: 14px; }
 .exposed-note { font-size: 14px; color: var(--wrong); }
 .exposed-note:empty { display: none; }
+
+/* Assistants */
+.assistants { display: grid; gap: 22px; }
+.assistants h3 { margin: 12px 0 2px; font-size: 17px; }
+.assistants p { line-height: 1.6; }
+.as-explain { display: grid; gap: 10px; }
+.as-secret { display: grid; gap: 14px; padding: 22px 24px; background: var(--paper); }
+.as-key { display: block; padding: 12px 14px; overflow-wrap: anywhere; user-select: text; background: var(--ground); font-size: 13.5px; }
+.as-row { display: grid; gap: 10px; padding: 18px 0; border-top: 1px solid var(--paper); }
+.as-head { display: flex; align-items: center; gap: 18px; }
+.as-head > div { flex: 1; min-width: 0; display: grid; gap: 2px; }
+.as-record { display: grid; gap: 8px; margin: 10px 0 0; padding: 0; list-style: none; }
+.as-record time { color: var(--soft); }
+.as-form { display: grid; gap: 18px; padding-top: 24px; border-top: 1px solid var(--paper); }
+.as-field { display: grid; gap: 8px; }
+.as-form input[type="text"] { max-width: 420px; }
+.as-summary { padding: 14px 16px; background: var(--paper); }
+.as-problem { color: var(--soft); min-height: 1.4em; }
+.as-form .button[disabled] { opacity: .45; cursor: default; }
+
+.buttons { display: flex; flex-wrap: wrap; gap: 10px 12px; margin: 16px 0; }
+.as-buttons { display: flex; flex-wrap: wrap; gap: 10px 12px; }

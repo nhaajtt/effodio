@@ -210,6 +210,12 @@ pub fn add(home: &Path, name: &str, folders: &[PathBuf], days: u32, per_minute: 
     if name.trim().is_empty() || name.len() > 60 {
         bail!("an assistant needs a name of up to 60 letters");
     }
+    if name.trim().starts_with('-') {
+        bail!("an assistant's name cannot start with a dash");
+    }
+    if load(home)?.iter().any(|a| a.name.to_lowercase() == name.trim().to_lowercase()) {
+        bail!("an assistant with that name exists; choose another, so that the record can tell them apart");
+    }
     if folders.is_empty() {
         bail!("an assistant needs at least one folder; there is no \"everything\"");
     }

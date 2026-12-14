@@ -7,7 +7,8 @@
 .bar { background: var(--ground); position: absolute; z-index: 6; inset: 0 0 auto; height: 56px; display: flex; align-items: stretch; padding-left: var(--edge); }
 .mark { display: flex; align-items: center; gap: 10px; margin-right: 34px; font-size: 16px; font-weight: 600; letter-spacing: -.03em; }
 .mark img { width: 24px; height: 24px; pointer-events: none; }
-.bar nav { display: flex; gap: 4px; }
+.bar nav { display: flex; gap: 4px; min-width: 0; overflow-x: auto; scrollbar-width: none; }
+.bar nav button { white-space: nowrap; flex: none; }
 .bar nav button { position: relative; padding: 0 10px; color: var(--soft); transition: color .16s; }
 .bar nav button:hover { color: var(--ink); }
 .bar [aria-current] { color: var(--ink); font-weight: 560; }

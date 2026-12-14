@@ -422,3 +422,17 @@ fn a_secret_name_below_a_granted_folder_gives_nothing_and_a_grant_holding_a_clos
     assert_eq!(guard.refusal(Path::new("D:\\moved-notes")), None);
     assert_eq!(guard.refusal(Path::new("D:\\moved\\other")), None);
 }
+
+#[test]
+fn two_assistants_cannot_share_a_name_so_the_record_tells_them_apart() {
+    profile();
+    let home = tempfile::tempdir().unwrap();
+    let folder = tempfile::tempdir().unwrap();
+    assistants::add(home.path(), "Reader", &[folder.path().into()], 7, 30).unwrap();
+    assert!(assistants::add(home.path(), " reader ", &[folder.path().into()], 7, 30).is_err(), "same name, any case");
+    assert!(
+        assistants::add(home.path(), "--folder", &[folder.path().into()], 7, 30).is_err(),
+        "a name is not an option"
+    );
+    assert!(assistants::add(home.path(), "Writer", &[folder.path().into()], 7, 30).is_ok());
+}

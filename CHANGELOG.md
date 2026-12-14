@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+**Assistants and the window**
+- Settings > Assistants: give an assistant folders and a number of days, see before pressing what it will read and
+  until when, copy its key and settings text once, switch it off, remove it, read what it asked and got.
+- A file below a granted folder whose path holds `.ssh`, `.aws` or a password manager's folder is no longer given.
+  A folder that holds a closed place (AppData moved to another drive) can no longer be granted.
+- Answers: a heading, a list mark or the bars of a table are no longer part of the sentence. The answers have air
+  between them. The card for words spoken in recordings moved to Settings > Reading files. The buttons in Settings >
+  Privacy no longer run together, the top bar stays on one line in a narrow window, the map's folder names stand
+  above their pictures, and the Vietnamese texts say "file" everywhere.
+
 **Trust**
 - `in:` names whole folders: `in:downloads` no longer finds files in `old-downloads` or `downloads2`.
 - Copies of pictures: no limit of 20,000 pictures any more, and the time no longer grows with the square of the
