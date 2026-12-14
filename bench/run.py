@@ -1,9 +1,9 @@
 """Runs the benchmark queries through `effodio-helper serve` and reports how well and how fast it finds the answer.
 
     python bench/make_corpus.py <work>                       (once: builds <work>/files and <work>/queries.json)
-    python bench/run.py <work> <effodio-helper.exe> [--models <folder>] [--out result.json]
+    python bench/run.py <work> <effodio-helper.exe> [--models <folder>] [--home <folder>] [--out result.json]
 
-The index and settings live in <work>/home (the person's own are never read). The model files are read from --models
+The index and settings live in <work>/home, or --home (the person's own are never read). The model files are read from --models
 (or $EFFODIO_MODELS). Searches run on the processor, one at a time, as the app does.
 
 Reports recall@1 and recall@10, mean reciprocal rank (MRR) over the queries that have an answer, by language and query
@@ -48,14 +48,14 @@ def percentile(values, share):
 def main():
     args = [a for a in sys.argv[1:]]
     named = {}
-    for flag in ("--models", "--out"):
+    for flag in ("--models", "--out", "--home"):
         if flag in args:
             at = args.index(flag)
             named[flag] = args[at + 1]
             del args[at:at + 2]
     work, helper = Path(args[0]).resolve(), str(Path(args[1]).resolve())
-    home = work / "home"
-    home.mkdir(exist_ok=True)
+    home = Path(named["--home"]).resolve() if "--home" in named else work / "home"
+    home.mkdir(parents=True, exist_ok=True)
     (home / "config.json").write_text(json.dumps({
         "roots": [{"path": str(work / "files"), "exclude": []}], "device": "cpu", "ocr": False, "faces": False,
         "speech": False, "updates": False, "setup_done": True, "language": "en"}), encoding="utf-8")
@@ -70,10 +70,12 @@ def main():
     if done.returncode != 0:
         sys.exit(f"indexing failed: {done.stderr[-500:]}")
     queries = json.loads((work / "queries.json").read_text(encoding="utf-8"))
+    opened = time.time()
     process = subprocess.Popen([helper, "serve"], env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                stderr=subprocess.DEVNULL, encoding="utf-8")
     try:
         assert json.loads(process.stdout.readline())["event"] == "ready"
+        start_ms = (time.time() - opened) * 1000
         rows, latencies = [], []
         for number, item in enumerate(queries):
             process.stdin.write(json.dumps({"id": number, "op": "search", "q": item["q"], "limit": 10}) + "\n")
@@ -118,6 +120,8 @@ def main():
     report = {
         "files_indexed_failed": failed,
         "index_seconds": round(index_seconds, 1),
+        "serve_ready_ms": round(start_ms),
+        "index_bytes": sum(f.stat().st_size for f in home.glob("index.db*")),
         "all": summary(rows),
         "by_document_language": {lang: summary([r for r in rows if r["expect"] and r["expect"].startswith(lang + "/")])
                                  for lang in ("en", "vi")},

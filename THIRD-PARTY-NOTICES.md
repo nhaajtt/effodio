@@ -73,6 +73,15 @@ the others listed in `Cargo.lock` and `app/package-lock.json` are used under the
 or similar). SQLite is in the public domain.
 tract (the runtime the face models run on) is by Sonos, under MIT or Apache 2.0.
 
+## SQLCipher and AWS-LC
+
+The index is encrypted with SQLCipher (https://www.zetetic.net/sqlcipher/, BSD-3-Clause, Copyright Zetetic LLC),
+built into the program from the `sqlcipher-src` crate. SQLCipher encrypts with AWS-LC (https://github.com/aws/aws-lc,
+Apache-2.0 or ISC, with parts of BoringSSL and OpenSSL under their own licenses, which stay in the AWS-LC sources) through
+the `aws-lc-sqlcipher` crate (MIT and BSD-3-Clause). Files Effodio keeps besides the index use ChaCha20-Poly1305 (the
+`chacha20poly1305` crate) and, for the passphrase of an export, Argon2id (the `argon2` crate), both under MIT or
+Apache 2.0. SQLCipher is a registered trademark of Zetetic LLC; Effodio is not affiliated with it.
+
 ## Models and programs fetched on request
 
 None of these is part of this repository or of the installer; the app downloads each one only when its feature
