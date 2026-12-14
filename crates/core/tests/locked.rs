@@ -491,3 +491,26 @@ fn the_same_searches_give_the_same_answers_before_and_after_the_lock_even_with_g
         .unwrap();
     assert_eq!(crossed, 0, "word rows joined to other segments' numbers");
 }
+
+#[test]
+fn a_table_whose_row_numbers_the_copy_would_change_stops_the_lock_and_leaves_the_index_plain() {
+    // A table without its own row number column is renumbered from 1 when it is copied, so a gap in it closes up. The copy
+    // is only used when every table keeps its numbers; otherwise the index stays as it was and says why.
+    let folder = tempfile::tempdir().unwrap();
+    let file = folder.path().join("index.db");
+    plain_index(&file, 10);
+    {
+        let store = Store::open_with(&file, None).unwrap();
+        store
+            .db
+            .execute_batch(
+                "CREATE TABLE loose (note TEXT);
+                 INSERT INTO loose (note) VALUES ('a'), ('b'), ('c');
+                 DELETE FROM loose WHERE note = 'a';",
+            )
+            .unwrap();
+    }
+    let error = lock::upgrade(&file, &key()).unwrap_err();
+    assert!(format!("{error:#}").contains("numbers the rows of loose differently"), "{error:#}");
+    assert!(lock::is_plain(&file), "the index must stay as it was");
+}

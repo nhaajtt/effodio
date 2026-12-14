@@ -2,13 +2,15 @@
 questions and texts are not part of Effodio and are never shipped.
 
     python -I bench/answers.py <xquad.xx.json> <work folder> <effodio-helper.exe> [--models <folder>] [--home <folder>]
-                               [--out result.json] [--rows rows.json] [--prompt search]
+                               [--out result.json] [--rows rows.jsonl] [--prompt search] [--half first|second]
 
 Each paragraph of the set becomes one small text file; every fourth paragraph is left out of the index, so its questions
 have no answer in the files. For the others it reports whether the best sentence Effodio quotes contains the answer
 (first, or among the first three), and whether the file is found at all. For the questions with no answer it reports how
 many were answered with a sentence (a wrong confident answer) and how many were met with "nothing good enough".
-`--rows` keeps the numbers of every question so that the threshold can be chosen offline.
+`--rows` keeps the numbers of every question, one line each, written as it goes: a run that is stopped goes on where it
+stopped when started again with the same folders. `--half` takes the first or the second half of the articles, so that a
+threshold can be chosen on one half and reported on the other.
 """
 import json
 import os
@@ -21,7 +23,7 @@ from pathlib import Path
 def main():
     args = sys.argv[1:]
     named = {}
-    for flag in ("--models", "--out", "--home", "--rows", "--prompt"):
+    for flag in ("--models", "--out", "--home", "--rows", "--prompt", "--half"):
         if flag in args:
             at = args.index(flag)
             named[flag] = args[at + 1]
@@ -32,6 +34,9 @@ def main():
     files.mkdir(parents=True, exist_ok=True)
     home = Path(named["--home"]).resolve() if "--home" in named else work / "home"
     home.mkdir(parents=True, exist_ok=True)
+    if "--half" in named:
+        middle = len(data) // 2
+        data = data[:middle] if named["--half"] == "first" else data[middle:]
     paragraphs = [p for article in data for p in article["paragraphs"]]
     kept = {}
     for number, paragraph in enumerate(paragraphs):
@@ -52,6 +57,11 @@ def main():
     process = subprocess.Popen([helper, "serve"], env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                stderr=subprocess.DEVNULL, encoding="utf-8")
     rows, counter = [], 0
+    rows_file = Path(named["--rows"]) if "--rows" in named else None
+    if rows_file and rows_file.exists():
+        rows = [json.loads(line) for line in rows_file.read_text(encoding="utf-8").splitlines() if line.strip()]
+    skip = len(rows)
+    seen = 0
 
     def ask(request):
         nonlocal counter
@@ -67,6 +77,9 @@ def main():
         assert json.loads(process.stdout.readline())["event"] == "ready"
         for number, paragraph in enumerate(paragraphs):
             for qa in paragraph["qas"]:
+                seen += 1
+                if seen <= skip:
+                    continue
                 gold = [a["text"].strip().lower() for a in qa["answers"]]
                 found = ask({"op": "search", "q": qa["question"], "limit": 10})
                 request = {"op": "answers", "q": qa["question"]}
@@ -86,11 +99,15 @@ def main():
                     path = one["hit"]["path"].replace("\\", "/")
                     right.append(bool(answered_in) and path.endswith("/" + answered_in) and any(g in one["text"].lower() for g in gold))
                 best = said.get("best") or {}
-                rows.append({
+                row = {
                     "q": qa["question"], "answerable": bool(answered_in), "rank": rank,
                     "strong": bool(first and first["strong"]), "signals": {k: first.get(k) for k in ("z", "cosine", "words")} if first else None,
                     "nothing": said["nothing"], "answers_right": right, "best": best, "ms": said["ms"],
-                })
+                }
+                rows.append(row)
+                if rows_file:
+                    with rows_file.open("a", encoding="utf-8") as out:
+                        out.write(json.dumps(row, ensure_ascii=False) + "\n")
     finally:
         process.stdin.close()
         process.terminate()
@@ -115,8 +132,6 @@ def main():
         "answerable_met_with_nothing_good_enough": len([r for r in has if r["nothing"]]),
         "answer_ms_median": sorted(r["ms"] for r in rows)[len(rows) // 2],
     }
-    if "--rows" in named:
-        Path(named["--rows"]).write_text(json.dumps(rows, ensure_ascii=False), encoding="utf-8")
     text = json.dumps(report, ensure_ascii=False, indent=1)
     if "--out" in named:
         Path(named["--out"]).write_text(text, encoding="utf-8")

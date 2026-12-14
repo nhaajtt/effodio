@@ -159,8 +159,10 @@ pub struct Candidate {
 }
 
 /// A sentence with less closeness than this is not an answer: the window says nothing in the files answers it. Set from
-/// the benchmark (bench/answers.py, docs/BENCHMARK.md), not by feel.
-pub const ENOUGH: f64 = 0.75;
+/// the benchmark (bench/answers.py, docs/BENCHMARK.md), not by feel. 0.75 was chosen on English alone; Vietnamese
+/// sentences come out a little lower in closeness, so the value is the one that keeps at least 96% of the questions that
+/// have an answer in both languages.
+pub const ENOUGH: f64 = 0.73;
 
 pub fn is_enough(candidate: &Candidate) -> bool {
     candidate.score >= ENOUGH
