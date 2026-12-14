@@ -274,9 +274,7 @@ Effodio works on your computer and keeps what it learns there.
   uploaded, and there is no account and no telemetry.
 - **It stays out of the way.** Indexing rests by itself while a full-screen program or a presentation has the screen,
   while battery saver is on, and while other programs use most of the processor, and goes on when that ends. It only
-  asks Windows for those states; it never looks at window titles or at what you play. After it was closed, it finds
-  files you changed, renamed, moved or deleted from the Windows change journal of the drive when that can be trusted,
-  and walks the folders as before when it cannot.
+  asks Windows for those states; it never looks at window titles or at what you play.
 - **What Effodio keeps is locked on the disk.** The index (names of your files, the words and pictures read from
   them, the vectors), its copies, your settings and the pictures it keeps for speed are encrypted with a random key.
   The key is stored wrapped by Windows for your account only (DPAPI); there is no password to remember. See

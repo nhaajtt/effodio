@@ -122,6 +122,10 @@ A word found in more than 5% of the segments (at least 500) is left out of the k
 rarer word, and otherwise only the newest 2,000 segments holding it are looked at. This costs nothing on the 200-file
 benchmark (no word reaches the 500 floor).
 
+## Windows change journal: tried, taken out
+
+Reading the NTFS change journal at start, to list again only the folders that changed, was built and checked equal to a full walk (made-up tree of 20,000 files in 400 folders; before each of 10 starts, 1,200 random changes to files and 6 folder changes, on a drive other programs were writing to). It needed no crawl in 10 of 10 starts, but it took 5.03 s on average (4.85 to 5.15) against 0.133 s (0.115 to 0.149) for the full walk, because the changes touch 380 to 393 of the 400 folders and each of those is listed again. Warm only: the file cache could not be emptied without administrator rights, so a cold start on a slow disk was not measured. Because it is not clearly shorter, it is not in the program.
+
 ## What is not claimed
 
 - XQuAD paragraphs are short and clean; real files are not. The numbers say how the method behaves, not how many of

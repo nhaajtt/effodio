@@ -148,57 +148,6 @@ fn listen(stop: Arc<AtomicBool>, pause: Arc<AtomicBool>) {
     });
 }
 
-/// The place in the journal to remember once this pass has seen everything up to it, with the folders it holds for.
-#[cfg(windows)]
-fn journal_place(config: &Config) -> Option<String> {
-    let first = config.roots.first()?;
-    let place = effodio_core::journal::position(&first.path).ok()?;
-    let roots: Vec<String> = config.root_paths().iter().map(|p| p.to_string_lossy().to_lowercase()).collect();
-    Some(format!("{}|{}", place.encode(), roots.join("|")))
-}
-
-#[cfg(not(windows))]
-fn journal_place(_config: &Config) -> Option<String> {
-    None
-}
-
-/// Brings the index up to date from the journal. False: it cannot be trusted this time, so the folders are walked.
-#[cfg(not(windows))]
-fn catch_up(_store: &mut Store, _config: &Config, _stop: &AtomicBool) -> Result<bool> {
-    Ok(false)
-}
-
-/// Brings the index up to date from the journal. False: it cannot be trusted this time, so the folders are walked.
-#[cfg(windows)]
-fn catch_up(store: &mut Store, config: &Config, stop: &AtomicBool) -> Result<bool> {
-    use effodio_core::journal::{changes_since, Position, Read, MOST_RECORDS};
-    let Some(saved) = store.meta("usn_place")? else { return Ok(false) };
-    let roots: Vec<String> = config.root_paths().iter().map(|p| p.to_string_lossy().to_lowercase()).collect();
-    let Some((place, saved_roots)) = saved.split_once('|') else { return Ok(false) };
-    let Some(place) = Position::decode(place) else { return Ok(false) };
-    // Another set of folders, or an empty index: only a walk can tell.
-    if saved_roots != roots.join("|") || store.counts()?.files == 0 {
-        return Ok(false);
-    }
-    let paths = match changes_since(&config.root_paths(), place, MOST_RECORDS) {
-        Read::Changed { paths, .. } => paths,
-        Read::Doubt(why) => {
-            emit(&json!({"event": "note", "note": format!("the change journal was not used: {why}")}));
-            return Ok(false);
-        }
-    };
-    for folder in &paths {
-        if stop.load(Ordering::Relaxed) {
-            return Ok(false);
-        }
-        effodio_core::catchup::refresh_folder(store, folder, &config.roots, &config.rules)?;
-    }
-    emit(
-        &json!({"event": "crawled", "files": 0, "added": 0, "changed": paths.len(), "removed": 0, "cloud_only": 0, "datasets": []}),
-    );
-    Ok(true)
-}
-
 fn index(arguments: &Arguments) -> Result<()> {
     let config = arguments.settings()?;
     let stop = Arc::new(AtomicBool::new(false));
@@ -216,26 +165,16 @@ fn index(arguments: &Arguments) -> Result<()> {
         emit(&json!({"event": "reset", "reason": "the index was made by another model version"}));
     }
     emit(&json!({"event": "crawling"}));
-    // Changes made while the app was closed come from the volume's change journal when it can be trusted; on any doubt
-    // the folders are walked, as always.
-    let place_now = journal_place(&config);
-    if catch_up(&mut store, &config, &stop)? {
-        // Nothing to walk this time.
-    } else {
-        let found = crawl(&config.roots, &config.rules, &stop);
-        if stop.load(Ordering::Relaxed) {
-            emit(&json!({"event": "finished", "indexed": 0, "failed": 0, "seconds": 0.0, "stopped": true}));
-            return Ok(());
-        }
-        let (added, changed, removed) = store.reconcile(&config.root_paths(), &found.files)?;
-        emit(&json!({
-            "event": "crawled", "files": found.files.len(), "added": added, "changed": changed, "removed": removed,
-            "cloud_only": found.cloud_only, "datasets": found.datasets,
-        }));
+    let found = crawl(&config.roots, &config.rules, &stop);
+    if stop.load(Ordering::Relaxed) {
+        emit(&json!({"event": "finished", "indexed": 0, "failed": 0, "seconds": 0.0, "stopped": true}));
+        return Ok(());
     }
-    if let Some(place) = place_now {
-        store.set_meta("usn_place", &place)?;
-    }
+    let (added, changed, removed) = store.reconcile(&config.root_paths(), &found.files)?;
+    emit(&json!({
+        "event": "crawled", "files": found.files.len(), "added": added, "changed": changed, "removed": removed,
+        "cloud_only": found.cloud_only, "datasets": found.datasets,
+    }));
     effodio_core::insight::backfill_tones(&mut store, &stop)?;
     if config.faces && effodio_faces::Faces::ready(&config::models_folder()) {
         if let Err(error) = faces::scan(&mut store, &stop) {
