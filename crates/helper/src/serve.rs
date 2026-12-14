@@ -92,6 +92,18 @@ fn now() -> f64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.0)
 }
 
+/// The picture of a group that is best to keep, and why (codes the window turns into words). Only a suggestion.
+fn best_of(files: &[Value]) -> (Value, Vec<&'static str>) {
+    let bytes: Vec<u64> = files.iter().map(|file| file["size"].as_u64().unwrap_or(0)).collect();
+    let measures: Vec<_> = files
+        .iter()
+        .zip(&bytes)
+        .map(|(file, size)| file["info"].as_str().and_then(|info| effodio_core::best::from_info(info, *size)))
+        .collect();
+    let choice = effodio_core::best::choose(&measures, &bytes);
+    (files[choice.index]["file"].clone(), choice.why.iter().map(|why| why.code()).collect())
+}
+
 impl Session {
     pub fn open(database: &Path, config: Config) -> Result<Session> {
         let (store, recovered) = effodio_core::guard::open_guarded(database)?;
@@ -403,7 +415,8 @@ impl Session {
                         }
                     }
                     if files.len() > 1 {
-                        out.push(files);
+                        let (keep, why) = best_of(&files);
+                        out.push(json!({"files": files, "keep": keep, "why": why}));
                     }
                 }
                 Ok(json!({"groups": out}))
@@ -517,16 +530,13 @@ impl Session {
                 if !old.is_empty() {
                     heaps.push(json!({"name": "screens", "files": self.members(&old)?}));
                 }
-                // Shots taken one after another: the largest file of each is the one to keep.
+                // Shots taken one after another: the best of each (see `best_of`) is the one to keep.
                 let mut bursts = Vec::new();
                 for group in self.searcher.bursts(20.0, 0.86, 60)? {
                     let files = self.members(&group)?;
                     if files.len() > 1 {
-                        let keep = files
-                            .iter()
-                            .max_by_key(|file| file["size"].as_u64().unwrap_or(0))
-                            .map(|file| file["file"].clone());
-                        bursts.push(json!({"keep": keep, "files": files}));
+                        let (keep, why) = best_of(&files);
+                        bursts.push(json!({"keep": keep, "why": why, "files": files}));
                     }
                 }
                 Ok(json!({"heaps": heaps, "bursts": bursts}))

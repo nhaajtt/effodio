@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+**Tidier library**
+- In the tidy-up view, every group of copies and every burst of photos now names the one to keep and says why in plain
+  words: larger, sharper, less burnt-out light, fewer compression marks, largest file, or no clear difference. It is
+  worked out from measures taken on your computer (size in pixels, sharpness, burnt-out light, compression marks), and
+  you can choose another picture from the list above the group. Nothing is deleted or moved.
+- Pictures read before this version are measured again in the background the next time Effodio indexes.
+
 **Calm and fast**
 - Indexing rests by itself while a full-screen program or a presentation has the screen, while Windows battery saver is
   on, and while other programs use most of the processor. The window says why, and it goes on by itself when that

@@ -85,7 +85,9 @@ keep. Suggestions only: nothing is moved or deleted.
 - **Albums that make themselves**, gathered from what the photos show.
 - **The thread**: from one file, on through the files most like it.
 - **Tidy-up and duplicates**: bursts, exact copies, and pictures that are mostly the same (resized, recompressed,
-  lightly edited).
+  lightly edited). Each group names the picture to keep and says why in plain words (larger, sharper, less burnt-out
+  light, fewer compression marks, largest file, or that there is no clear difference), from measures taken on your
+  computer. You can pick another one; nothing is deleted or moved.
 - **Answers in your own words**: a question gets the sentences of your own files that say it, exactly as written, best
   first, each opened at its page or second. Nothing is written by a model, so nothing can be invented; when nothing in
   your files answers well enough, it says so. It uses the search model that is already there: no extra download.

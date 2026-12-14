@@ -4,12 +4,12 @@ import * as api from "./api";
 import { empty, heading, weight } from "./albums";
 import { t } from "./i18n";
 import { asHit, FileLike, report, tileOf, Wall } from "./results";
-import { bytes, folderOf, h } from "./ui";
+import { bytes, fileName, folderOf, h } from "./ui";
 import type { Room } from "./window";
 
 interface Heap {
   name: string;
-  groups: { files: FileLike[]; keep?: number; note: string }[];
+  groups: { files: FileLike[]; keep?: number; why?: string[]; note: string }[];
 }
 
 export async function mountTidy(room: Room, copiesFirst: boolean): Promise<void> {
@@ -17,20 +17,20 @@ export async function mountTidy(room: Room, copiesFirst: boolean): Promise<void>
   const body = h("div.heaps");
   room.content.replaceChildren(h("div.scroll", heading(t("tidy.title"), t("tidy.body")), tabs, body));
   const [copies, found] = await Promise.all([
-    api.ask<{ groups: FileLike[][] }>({ op: "duplicates" }).catch((error) => (report(error), { groups: [] as FileLike[][] })),
-    api.ask<{ heaps: { name: string; files: FileLike[] }[]; bursts: { keep: number; files: FileLike[] }[] }>({ op: "tidy" }).catch((error) => (report(error), { heaps: [], bursts: [] })),
+    api.ask<{ groups: { files: FileLike[]; keep: number; why: string[] }[] }>({ op: "duplicates" }).catch((error) => (report(error), { groups: [] as { files: FileLike[]; keep: number; why: string[] }[] })),
+    api.ask<{ heaps: { name: string; files: FileLike[] }[]; bursts: { keep: number; why: string[]; files: FileLike[] }[] }>({ op: "tidy" }).catch((error) => (report(error), { heaps: [], bursts: [] })),
   ]);
   const heaps: Heap[] = [];
   if (copies.groups.length) {
     heaps.push({
       name: t("nav.duplicates"),
-      groups: copies.groups.map((files) => {
+      groups: copies.groups.map(({ files, keep, why }) => {
         const same = files.every((file) => file.size === files[0].size);
-        return { files, note: `${same ? t("dupes.exact") : t("dupes.near")}, ${t("dupes.spare", { size: bytes(files.reduce((sum, file) => sum + file.size, 0) - Math.max(...files.map((file) => file.size))) })}` };
+        return { files, keep, why, note: `${same ? t("dupes.exact") : t("dupes.near")}, ${t("dupes.spare", { size: bytes(files.reduce((sum, file) => sum + file.size, 0) - (files.find((file) => file.file === keep) ?? files[0]).size) })}` };
       }),
     });
   }
-  if (found.bursts.length) heaps.push({ name: t("tidy.burst"), groups: found.bursts.map((burst) => ({ files: burst.files, keep: burst.keep, note: t("tidy.files", { n: burst.files.length }) })) });
+  if (found.bursts.length) heaps.push({ name: t("tidy.burst"), groups: found.bursts.map((burst) => ({ files: burst.files, keep: burst.keep, why: burst.why, note: t("tidy.files", { n: burst.files.length }) })) });
   for (const heap of found.heaps) heaps.push({ name: t(`tidy.${heap.name}` as "tidy.blurry"), groups: [{ files: heap.files, note: `${t("tidy.files", { n: heap.files.length })}, ${weight(heap.files)}` }] });
   if (!heaps.length) {
     body.replaceChildren(empty(t("tidy.none")));
@@ -40,13 +40,27 @@ export async function mountTidy(room: Room, copiesFirst: boolean): Promise<void>
     heaps.forEach((other, index) => tabs.children[index].setAttribute("aria-pressed", String(other === heap)));
     body.replaceChildren(
       ...heap.groups.map((group) => {
-        const wall = new Wall({ height: () => (heap.groups.length > 1 ? 150 : 170) });
-        wall.set(
-          group.files.map((file) =>
-            tileOf(asHit(file), { label: file.file === group.keep ? t("tidy.keep") : null, sub: `${bytes(file.size)}, ${folderOf(file.path)}`, onclick: () => room.look(asHit(file)) }),
-          ),
-        );
-        return h("section.heap", h("p", group.note), wall.element);
+        const section = h("section.heap");
+        const draw = () => {
+          const wall = new Wall({ height: () => (heap.groups.length > 1 ? 150 : 170) });
+          wall.set(
+            group.files.map((file) =>
+              tileOf(asHit(file), { label: file.file === group.keep ? t("tidy.keep") : null, sub: `${bytes(file.size)}, ${folderOf(file.path)}`, onclick: () => room.look(asHit(file)) }),
+            ),
+          );
+          const parts: (string | HTMLElement)[] = [h("p", group.note)];
+          if (group.keep !== undefined) {
+            parts.push(h("p.why", group.why ? `${t("best.keep")} ${group.why.map((code) => t(`best.${code}` as "best.larger")).join(", ")}.` : t("best.chosen")));
+            // The pick is only a suggestion: any file of the group can be the one to keep.
+            const pick = h("select", { "aria-label": t("best.change"), onchange: () => { group.keep = Number(pick.value); group.why = undefined; draw(); } },
+              ...group.files.map((file) => h("option", { value: String(file.file), selected: file.file === group.keep }, `${fileName(file.path)} (${bytes(file.size)})`)),
+            ) as HTMLSelectElement;
+            parts.push(h("label.change", t("best.change"), pick));
+          }
+          section.replaceChildren(...parts, wall.element);
+        };
+        draw();
+        return section;
       }),
     );
   };

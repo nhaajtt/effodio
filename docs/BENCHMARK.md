@@ -126,6 +126,24 @@ benchmark (no word reaches the 500 floor).
 
 Reading the NTFS change journal at start, to list again only the folders that changed, was built and checked equal to a full walk (made-up tree of 20,000 files in 400 folders; before each of 10 starts, 1,200 random changes to files and 6 folder changes, on a drive other programs were writing to). It needed no crawl in 10 of 10 starts, but it took 5.03 s on average (4.85 to 5.15) against 0.133 s (0.115 to 0.149) for the full walk, because the changes touch 380 to 393 of the 400 folders and each of those is listed again. Warm only: the file cache could not be emptied without administrator rights, so a cold start on a slow disk was not measured. Because it is not clearly shorter, it is not in the program.
 
+## Best picture of a group (`crates/core/tests/best.rs`, release)
+
+Which picture of a group of near copies is suggested to keep. Measures are taken on the processor, once per picture, when it is read: size in pixels, edge sharpness at the same scale (set against the picture's own tonal spread), share of burnt-out or crushed pixels, block marks of JPEG compression, and bytes per pixel between pictures of about the same size. The face model is not used, and nothing says "eyes open".
+
+Test: 160 free photographs (CC0, Wikimedia Commons, 1,600 pixels wide); each is saved at quality 92 and copied four ways: shrunk to half, blurred (sigma 2.5), over-exposed (brightness x1.7 + 25), compressed (quality 18). The original has to be chosen. The place of the original in the group alternates.
+
+| fault | groups right |
+|---|---|
+| shrunk | 160 of 160 |
+| blurred | 158 of 160 |
+| over-exposed | 159 of 160 |
+| compressed | 159 of 160 |
+| all four copies and the original in one group | 156 of 160 |
+
+That is 636 of 640 pairs (99.4%). The four misses are two photographs whose original has more burnt-out pixels than its copy. A first version compared sharpness without allowing for contrast and chose the over-exposed copy in 29 of 70 groups; the numbers above are after allowing for it and after not holding other copies to the sharpness of a copy with more burnt-out light. The synthetic faults are the kinds the measures were built for, so this says the measures work, not that every pair of real shots is judged right.
+
+Not done: the 30 groups judged by eye from free series of real shots. No free series of near-identical shots was found among the CC0 files tried, and groups of numbered files with one title were different views, not repeats.
+
 ## What is not claimed
 
 - XQuAD paragraphs are short and clean; real files are not. The numbers say how the method behaves, not how many of

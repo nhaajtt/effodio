@@ -34,6 +34,10 @@
 .page:is(.tidy, .duplicates) .kinds button { font-size: 15px; }
 .heap { margin-bottom: 34px; }
 .heap > p { margin-bottom: 10px; font-weight: 520; }
+.heap > p.why { margin-top: -4px; font-weight: 400; color: var(--soft); }
+.heap > label.change { display: inline-flex; gap: 10px; align-items: center; margin-bottom: 12px; font-size: 13px; color: var(--soft); }
+.heap > label.change select { max-width: 360px; padding: 5px 8px; font: inherit; color: var(--ink); background: var(--paper); border: 1px solid var(--blank); border-radius: 6px; }
+.heap > label.change select:focus-visible { outline: 2px solid var(--blue); outline-offset: 2px; }
 
 .offer { max-width: 620px; padding: 28px 30px 30px; margin-bottom: 14px; background: var(--paper); }
 .offer h2 { font-size: 26px; }
