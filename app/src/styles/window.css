@@ -7,7 +7,14 @@
 .bar { background: var(--ground); position: absolute; z-index: 6; inset: 0 0 auto; height: 56px; display: flex; align-items: stretch; padding-left: var(--edge); }
 .mark { display: flex; align-items: center; gap: 10px; margin-right: 34px; font-size: 16px; font-weight: 600; letter-spacing: -.03em; }
 .mark img { width: 24px; height: 24px; pointer-events: none; }
+.places { display: flex; align-items: stretch; min-width: 0; position: relative; }
 .bar nav { display: flex; gap: 4px; min-width: 0; overflow-x: auto; scrollbar-width: none; }
+.bar nav[data-edge="end"] { mask-image: linear-gradient(90deg, #000 calc(100% - 34px), transparent); }
+.bar nav[data-edge="start"] { mask-image: linear-gradient(90deg, transparent, #000 34px); }
+.bar nav[data-edge="both"] { mask-image: linear-gradient(90deg, transparent, #000 34px, #000 calc(100% - 34px), transparent); }
+.bar .more { flex: none; width: 24px; display: grid; place-items: center; color: var(--link); }
+.bar .more[hidden] { display: none; }
+.bar .more:hover { color: var(--ink); }
 .bar nav button { white-space: nowrap; flex: none; }
 .bar nav button { position: relative; padding: 0 10px; color: var(--soft); transition: color .16s; }
 .bar nav button:hover { color: var(--ink); }
@@ -26,6 +33,11 @@
 .line { --size: min(7.5vw, 15.5vh, 124px); position: absolute; z-index: 4; left: var(--edge); top: calc(56px + 8.5vh); width: 47vw; height: 1.08em; display: flex; align-items: center; gap: 4px; font-size: var(--size); font-weight: 560; letter-spacing: -.05em; transition: top .5s var(--out), font-size .5s var(--out), width .5s var(--out); }
 .line input { flex: 1; min-width: 0; height: 100%; font-weight: inherit; text-overflow: ellipsis; caret-color: var(--blue); }
 .line .tool, .line .example { display: none; }
+.line .mirror { display: none; }
+.window[data-view="found"] .line[data-wrap] .mirror { display: flex; align-items: center; position: absolute; inset: 0 76px 0 0; pointer-events: none; line-height: 1.05; white-space: normal; overflow-wrap: anywhere; }
+.window[data-view="found"] .line[data-wrap] .mirror span { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
+.window[data-view="found"] .line[data-wrap]:not([data-edit]) input { color: transparent; caret-color: transparent; }
+.window[data-view="found"] .line[data-wrap][data-edit] .mirror { display: none; }
 .window[data-view="home"] .line ::placeholder { color: var(--ink); }
 .window[data-view="home"] .line input:placeholder-shown { caret-color: transparent; }
 .window[data-view="home"] .line:has(input:placeholder-shown)::before { content: ""; position: absolute; left: -15px; top: .18em; width: 6px; height: .76em; background: var(--blue); }

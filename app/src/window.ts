@@ -67,11 +67,30 @@ export async function mountWindow(root: HTMLElement): Promise<void> {
   const gear = h("button", { type: "button", title: t("nav.settings"), "aria-label": t("nav.settings"), onclick: () => go("settings") }, icon("settings", 18));
   links.set("settings", gear);
   const news = h("span.news");
+  // A narrow window cannot hold every place: a soft edge and an arrow show on the side where more are, and the arrows
+  // are buttons, so the keyboard reaches them too (Tab to a place outside the bar scrolls it into view as well).
+  const nav = h("nav", { "aria-label": t("nav.places") }, ...places.map(([name]) => links.get(name)!));
+  const arrow = (side: "previous" | "next") => {
+    const step = () => nav.scrollBy({ left: (side === "next" ? 1 : -1) * Math.max(120, nav.clientWidth * 0.7), behavior: "smooth" });
+    return h(side === "next" ? "button.more.next" : "button.more.previous", { type: "button", "aria-label": t(side === "next" ? "nav.more" : "nav.earlier"), onclick: step }, icon(side, 16));
+  };
+  const earlier = arrow("previous");
+  const later = arrow("next");
+  const edges = () => {
+    const hidden = nav.scrollWidth - nav.clientWidth > 1;
+    const atStart = nav.scrollLeft <= 1;
+    const atEnd = nav.scrollLeft + nav.clientWidth >= nav.scrollWidth - 1;
+    nav.dataset.edge = !hidden ? "" : atStart ? "end" : atEnd ? "start" : "both";
+    earlier.hidden = !hidden || atStart;
+    later.hidden = !hidden || atEnd;
+  };
+  nav.addEventListener("scroll", edges, { passive: true });
+  new ResizeObserver(edges).observe(nav);
   const bar = h(
     "header.bar",
     { "data-tauri-drag-region": "" },
     h("div.mark", { "data-tauri-drag-region": "" }, h("img", { src: "/icon.png", alt: "", draggable: false }), "Effodio"),
-    h("nav", { "aria-label": t("nav.places") }, ...places.map(([name]) => links.get(name)!)),
+    h("div.places", earlier, nav, later),
     h("div.grow", { "data-tauri-drag-region": "" }),
     news,
     h(
@@ -87,7 +106,10 @@ export async function mountWindow(root: HTMLElement): Promise<void> {
   const input = h("input", { type: "text", placeholder: t("search.headline"), spellcheck: false, autocomplete: "off", "aria-label": t("search.placeholder") });
   const draw = h("button.tool", { type: "button", title: t("sketch.open"), "aria-label": t("sketch.open"), onclick: () => sketchPad((path) => (show(), finder.searchBy(path))) }, icon("pencil", 22));
   const wipe = h("button.tool", { type: "button", title: t("action.clear"), "aria-label": t("action.clear"), onclick: () => home() }, icon("close", 22));
-  const line = h("div.line", input, draw, wipe);
+  // When the question is too long for one line even at the smallest size, it shows over two lines (the field underneath
+  // still holds it whole and takes over the moment it is focused).
+  const mirror = h("span.mirror", { "aria-hidden": "true" }, h("span"));
+  const line = h("div.line", input, mirror, draw, wipe);
 
   // ---- The search: before anything is typed…
   const kept = h("div.kept");
@@ -502,14 +524,26 @@ function fitQuestion(frame: HTMLElement, line: HTMLElement, input: HTMLInputElem
   const fit = () => {
     const found = frame.getAttribute("data-view") === "found";
     input.title = found ? input.value : "";
+    delete line.dataset.wrap;
     if (!canvas || !found || !input.value) return void line.style.removeProperty("--fit");
     const style = getComputedStyle(input);
     canvas.font = `${style.fontWeight} 100px ${style.fontFamily}`;
     const perPixel = canvas.measureText(input.value).width / 100 - 0.035 * input.value.length;
     const room = input.getBoundingClientRect().width - 4;
-    const size = Math.floor(Math.min(36, Math.max(22, room / Math.max(perPixel, 0.1))));
+    const wanted = room / Math.max(perPixel, 0.1);
+    if (wanted < 22) {
+      line.dataset.wrap = "2";
+      const mirrored = line.querySelector(".mirror span");
+      if (mirrored) mirrored.textContent = input.value;
+      return void line.style.setProperty("--fit", "24px");
+    }
+    const size = Math.floor(Math.min(36, wanted));
     line.style.setProperty("--fit", `${size}px`);
   };
+  // While the person is typing in it, the field shows its own text; the two lines come back when the question is sent.
+  input.addEventListener("input", () => (line.dataset.edit = "1"));
+  input.addEventListener("keydown", (event) => event.key === "Enter" && delete line.dataset.edit);
+  input.addEventListener("blur", () => delete line.dataset.edit);
   input.addEventListener("input", fit);
   new ResizeObserver(fit).observe(input);
   new MutationObserver(fit).observe(frame, { attributes: true, attributeFilter: ["data-view"] });

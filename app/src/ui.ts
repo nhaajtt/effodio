@@ -45,6 +45,8 @@ const paths: Record<string, string> = {
   close: '<path d="m6 6 12 12M18 6 6 18"/>',
   minimize: '<path d="M6 12h12"/>',
   maximize: '<path d="M6.500 6.500h11v11h-11Z"/>',
+  next: '<path d="m9 5.500 6.500 6.500L9 18.500"/>',
+  previous: '<path d="m15 5.500-6.500 6.500L15 18.500"/>',
   check: '<path d="m5 12.500 4.500 4.500L19 7.500"/>',
 };
 

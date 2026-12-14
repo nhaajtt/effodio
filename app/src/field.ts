@@ -467,6 +467,33 @@ export class Field {
     }
   }
 
+  /** How far each placed tile is from its nearest neighbour on the map at zoom 1 (it grows with the zoom), so that cards
+   *  can be kept from lying on each other. Worked out again only when the size of the window or the tiles change. */
+  private apart(tile: Tile): number {
+    const { width: W, height: H } = this;
+    const key = `${W}x${H}:${this.inset}:${this.tiles.length}`;
+    if (this.apartKey !== key) {
+      this.apartKey = key;
+      this.apartBy.clear();
+      const room = W - this.inset;
+      const across = ((room - 70) * 0.47) / WIDE;
+      const scale = Math.min(across, (H - 190) * 0.47);
+      const wide = Math.min(across, scale * 1.4);
+      const points = this.tiles.filter((one) => one.file >= 0 && !one.unplaced).map((one) => ({ one, x: one.hx * wide, y: one.hy * scale }));
+      points.sort((a, b) => a.x - b.x);
+      for (let i = 0; i < points.length; i++) {
+        let best = Infinity;
+        for (let j = i - 1; j >= 0 && points[i].x - points[j].x < best; j--) best = Math.min(best, Math.hypot(points[i].x - points[j].x, points[i].y - points[j].y));
+        for (let j = i + 1; j < points.length && points[j].x - points[i].x < best; j++) best = Math.min(best, Math.hypot(points[i].x - points[j].x, points[i].y - points[j].y));
+        this.apartBy.set(points[i].one, best);
+      }
+    }
+    return this.apartBy.get(tile) ?? Infinity;
+  }
+
+  private apartKey = "";
+  private apartBy = new Map<Tile, number>();
+
   private spot(tile: Tile): Spot {
     const { width: W, height: H } = this;
     const root = Math.sqrt(tile.ratio);
@@ -481,7 +508,9 @@ export class Field {
       const base = clamp(Math.sqrt((room * H) / Math.max(1, this.placed)) * 0.6, 13, 96);
       const focus = this.hovered ?? this.focus;
       const near = !focus || tile === focus || focus.ties.includes(tile);
-      const [w, h] = sides(Math.min(base * Math.pow(this.zoom, 0.8), 340) * (tile === focus ? 1.5 : 1));
+      // A card is no wider than the gap to its nearest neighbour (a little over, at most), so cards do not pile up.
+      const cap = Math.max(14, 1.1 * this.apart(tile) * this.zoom);
+      const [w, h] = sides(Math.min(base * Math.pow(this.zoom, 0.8), 340, cap) * (tile === focus ? 1.5 : 1));
       const depth = tile === focus ? 2 : near && focus ? 1 : 0;
       return [room / 2 + this.panX + tile.hx * wide, H / 2 + 22 + this.panY + tile.hy * scale, w, h, depth, this.hidden.has(tile.kind) ? 0 : 1, near ? 0 : 0.9];
     }
@@ -591,13 +620,23 @@ export class Field {
   private name(shown: number): void {
     const taken: [number, number, number, number][] = [];
     const quiet = !!(this.hovered ?? this.focus);
+    // Where the cards are now: a name never lies on one.
+    const cards: [number, number, number, number][] = [];
+    for (const tile of this.tiles) {
+      if (tile.file < 0 || tile.unplaced || this.hidden.has(tile.kind)) continue;
+      const [x, y, w, h] = this.spot(tile);
+      cards.push([x - w / 2, y - h / 2, w, h]);
+    }
+    const onCard = (x: number, y: number, w: number, h: number) => cards.some(([a, b, c, d]) => x < a + c + 4 && x + w + 4 > a && y < b + d + 4 && y + h + 4 > b);
     for (const { files, element } of this.labels) {
       const members = files.map((file) => this.byFile.get(file)).filter((tile): tile is Tile => !!tile && !this.hidden.has(tile.kind));
       const [w, h] = [element.offsetWidth || 90, element.offsetHeight || 30];
       const x = middle(members.map((tile) => tile.now[0])) - w / 2;
       // Above the top edge of what it names, so that it never lies on a card.
-      const y = Math.min(...members.map((tile) => { const [, top, , tall] = this.spot(tile); return top - tall / 2; }), Infinity) - h - 10;
-      const clear = members.length > 2 && x > 12 && y > 130 && x + w < this.width - this.inset - 12 && y + h < this.height - 64
+      let y = Math.min(...members.map((tile) => { const [, top, , tall] = this.spot(tile); return top - tall / 2; }), Infinity) - h - 10;
+      // Above something else's cards? Then higher, a few times, and if there is no free place the name stays away.
+      for (let tries = 0; tries < 5 && Number.isFinite(y) && onCard(x, y, w, h); tries++) y -= h + 8;
+      const clear = members.length > 2 && !onCard(x, y, w, h) && x > 12 && y > 130 && x + w < this.width - this.inset - 12 && y + h < this.height - 64
         && !taken.some(([a, b, c, d]) => x < a + c + 14 && x + w + 14 > a && y < b + d + 12 && y + h + 12 > b);
       element.style.opacity = clear && !quiet ? String(shown) : "0";
       element.style.transform = `translate(${Math.round(x)}px, ${Math.round(y)}px)`;

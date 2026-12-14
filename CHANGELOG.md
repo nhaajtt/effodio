@@ -9,6 +9,13 @@
   you can choose another picture from the list above the group. Nothing is deleted or moved.
 - Pictures read before this version are measured again in the background the next time Effodio indexes.
 
+**Window**
+- Assistants page and the lines that say why an answer was given are set in regular, calmer text.
+- In a narrow window the places in the top bar show a soft edge and an arrow on the side where more are, and the arrows
+  can be reached with the keyboard.
+- On the map, a name never lies on a card, and cards are made smaller instead of lying on each other.
+- A question too long for one line above the results, for instance with the detail panel open in a narrow window, shows on up to two lines instead of being cut at the first.
+
 **Calm and fast**
 - Indexing rests by itself while a full-screen program or a presentation has the screen, while Windows battery saver is
   on, and while other programs use most of the processor. The window says why, and it goes on by itself when that

@@ -157,7 +157,7 @@ button.person:hover .faces { outline: 2px solid var(--ink); }
 .said .answer { margin-top: 0; }
 .said .around { color: var(--soft); }
 .said mark { padding: 0 2px; border-radius: 3px; }
-.said .why { margin: 10px 0 0; max-width: 33em; }
+.said .why { margin: 10px 0 0; max-width: 33em; font-weight: 400; color: var(--soft); }
 
 .exposed { max-width: 880px; }
 .exposed-status { color: var(--soft); }
@@ -190,6 +190,8 @@ button.person:hover .faces { outline: 2px solid var(--ink); }
 .assistants p { line-height: 1.6; }
 .as-explain, .as-secret, .as-row, .as-form, .as-field, .as-record { grid-template-columns: minmax(0, 1fr); }
 .as-explain { display: grid; gap: 10px; }
+.as-explain p { font-weight: 400; color: var(--soft); }
+.as-explain h3 { margin-top: 10px; }
 .as-secret { display: grid; gap: 14px; padding: 22px 24px; background: var(--paper); }
 .as-key { display: block; padding: 12px 14px; overflow-wrap: anywhere; user-select: text; background: var(--ground); font-size: 13.5px; }
 .as-row { display: grid; gap: 10px; padding: 18px 0; border-top: 1px solid var(--paper); }
