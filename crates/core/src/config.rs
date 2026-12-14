@@ -163,7 +163,16 @@ impl Config {
         match std::fs::read(file) {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Config::default()),
             Err(error) => Err(error).with_context(|| format!("can't read {}", file.display())),
-            Ok(bytes) => serde_json::from_slice(&bytes).with_context(|| format!("{} is damaged", file.display())),
+            Ok(bytes) => {
+                // A file written under the vault is opened with Windows; one from before is plain JSON.
+                let json = match crate::vault::unseal(&bytes) {
+                    Some(opened) => {
+                        opened.with_context(|| format!("{} can't be opened by this user", file.display()))?
+                    }
+                    None => bytes,
+                };
+                serde_json::from_slice(&json).with_context(|| format!("{} is damaged", file.display()))
+            }
         }
     }
 
@@ -192,7 +201,10 @@ impl Config {
             std::fs::create_dir_all(folder)?;
         }
         let temporary = file.with_extension("json.tmp");
-        std::fs::write(&temporary, serde_json::to_vec_pretty(self)?)?;
+        let json = serde_json::to_vec_pretty(self)?;
+        // Folder names and the door's token are private: with the vault open they are written wrapped for this user.
+        let bytes = if crate::vault::active() { crate::vault::seal(&json)? } else { json };
+        std::fs::write(&temporary, bytes)?;
         std::fs::rename(&temporary, file)?;
         Ok(())
     }

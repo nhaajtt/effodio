@@ -1,0 +1,290 @@
+//! An index written in the clear is locked in place without losing anything, whatever happens in the middle: the
+//! program is ended after each step or at a random moment, the disk is full, another program has the file. After it
+//! succeeds, no file under the folder holds what the person's files said.
+
+use effodio_core::guard;
+use effodio_core::indexer::FakeEmbed;
+use effodio_core::kinds::{FileKind, Modality, SegmentKind};
+use effodio_core::lock::{self, Hooks, Interrupted, STEPS};
+use effodio_core::store::{Seen, Segment, Store};
+use effodio_core::vault::Key;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::time::Duration;
+
+const PLANTED: [&str; 3] = ["Zanzibar-lease-8841", "Quillfeather-invoice-3307", "Marigold-diagnosis-5520"];
+
+fn key() -> Key {
+    Key::from_bytes([7u8; 32])
+}
+
+/// A plain index of `files` files, three of them carrying the planted words.
+fn plain_index(file: &Path, files: usize) {
+    let mut store = Store::open_with(file, None).unwrap();
+    let seen: Vec<Seen> = (0..files)
+        .map(|n| Seen {
+            path: format!("C:\\lib\\f{n}.txt").into(),
+            root: "C:\\lib".into(),
+            kind: FileKind::Doc,
+            size: 10 + n as u64,
+            modified: 1_000_000.0,
+        })
+        .collect();
+    store.reconcile(&[], &seen).unwrap();
+    for row in store.waiting("pending", files + 1).unwrap() {
+        let word = if row.id <= 3 { PLANTED[row.id as usize - 1] } else { "harbour" };
+        let mut segments = vec![Segment::new(SegmentKind::Name, Modality::None)];
+        let mut chunk = Segment::new(SegmentKind::Chunk, Modality::Text);
+        let text = format!("{word} tide table {}", row.id);
+        chunk.loc = Some(1.0);
+        chunk.vector = Some(FakeEmbed::vector(&text));
+        chunk.excerpt = Some(text.clone());
+        chunk.text = Some(text);
+        segments.push(chunk);
+        store
+            .save(row.id, &format!("{word} file {}", row.id), &segments, &Default::default(), "done", 0, None, true)
+            .unwrap();
+    }
+    store
+        .db
+        .execute_batch("INSERT INTO collections(name, query, created) VALUES('Quillfeather-invoice-3307', 'x', 1)")
+        .ok();
+}
+
+/// Every file under `folder` whose bytes hold one of the planted words, in the clear or as UTF-16.
+fn leaks(folder: &Path) -> Vec<PathBuf> {
+    let mut found = Vec::new();
+    let mut stack = vec![folder.to_path_buf()];
+    while let Some(next) = stack.pop() {
+        for entry in std::fs::read_dir(&next).unwrap().flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                stack.push(path);
+                continue;
+            }
+            let bytes = std::fs::read(&path).unwrap_or_default();
+            for word in PLANTED {
+                let wide: Vec<u8> = word.encode_utf16().flat_map(|unit| unit.to_le_bytes()).collect();
+                let hit = |needle: &[u8]| bytes.windows(needle.len()).any(|window| window == needle);
+                if hit(word.as_bytes()) || hit(&wide) {
+                    found.push(path.clone());
+                    break;
+                }
+            }
+        }
+    }
+    found
+}
+
+fn names(folder: &Path) -> Vec<String> {
+    let mut all: Vec<String> = std::fs::read_dir(folder)
+        .unwrap()
+        .flatten()
+        .map(|entry| entry.file_name().to_string_lossy().into_owned())
+        .collect();
+    all.sort();
+    all
+}
+
+/// What the locked index must hold, read through the key.
+fn check_whole(file: &Path, files: usize) {
+    let (store, recovery) = guard::open_guarded_with(file, Some(&key())).unwrap();
+    assert!(recovery.is_none());
+    let count = |sql: &str| -> i64 { store.db.query_row(sql, [], |row| row.get(0)).unwrap() };
+    assert_eq!(count("SELECT COUNT(*) FROM files"), files as i64);
+    assert_eq!(count("SELECT COUNT(*) FROM files WHERE state = 'done'"), files as i64);
+    assert_eq!(count("SELECT COUNT(*) FROM segments"), 2 * files as i64);
+    assert_eq!(count("SELECT COUNT(*) FROM fts"), 2 * files as i64);
+    assert_eq!(count("SELECT COUNT(*) FROM segments WHERE vec IS NOT NULL"), files as i64);
+    assert_eq!(count("SELECT COUNT(*) FROM fts WHERE fts MATCH 'tide'"), files as i64);
+    assert_eq!(count("SELECT COUNT(*) FROM collections WHERE name = 'Quillfeather-invoice-3307'"), 1);
+    assert_eq!(count("PRAGMA user_version"), count("PRAGMA user_version"));
+}
+
+#[test]
+fn a_plain_index_is_locked_and_nothing_in_the_folder_shows_what_it_held() {
+    let folder = tempfile::tempdir().unwrap();
+    let file = folder.path().join("index.db");
+    plain_index(&file, 60);
+    assert!(!leaks(folder.path()).is_empty(), "the test index does not hold the planted words in the clear");
+    lock::upgrade(&file, &key()).unwrap();
+    assert_eq!(leaks(folder.path()), Vec::<PathBuf>::new());
+    assert_eq!(names(folder.path()), ["index.db"]);
+    assert!(!lock::is_plain(&file));
+    check_whole(&file, 60);
+    // Written to and read while open: the log and the shared memory hold nothing in the clear either.
+    let store = Store::open_with(&file, Some(&key())).unwrap();
+    store
+        .db
+        .execute_batch("INSERT INTO collections(name, query, created) VALUES('Marigold-diagnosis-5520', 'y', 2)")
+        .unwrap();
+    assert_eq!(
+        leaks(folder.path()),
+        Vec::<PathBuf>::new(),
+        "while open, with an unfolded log: {:?}",
+        names(folder.path())
+    );
+    drop(store);
+    // Without the key, or with another, it is not a database.
+    assert!(Store::open_with(&file, None).is_err());
+    assert!(Store::open_with(&file, Some(&Key::from_bytes([8u8; 32]))).is_err());
+}
+
+#[test]
+fn ended_after_any_step_the_next_start_finishes_with_nothing_lost_and_nothing_left_in_the_clear() {
+    for step in STEPS {
+        let folder = tempfile::tempdir().unwrap();
+        let file = folder.path().join("index.db");
+        plain_index(&file, 40);
+        let ended = lock::upgrade_with(&file, &key(), &Hooks { stop_after: Some(step), ..Hooks::default() });
+        let error = ended.expect_err("the hook ends the change");
+        assert_eq!(error.downcast_ref::<Interrupted>().map(|i| i.0), Some(step));
+        // Whatever stands now, the person's index is whole under one name or the other.
+        let standing = names(folder.path());
+        assert!(
+            standing.iter().any(|name| name == "index.db" || name == "index.db.plain" || name == "index.db.locking"),
+            "after {step:?} nothing of the index is left: {standing:?}"
+        );
+        lock::upgrade(&file, &key()).unwrap();
+        assert_eq!(names(folder.path()), ["index.db"], "after {step:?}");
+        assert_eq!(leaks(folder.path()), Vec::<PathBuf>::new(), "after {step:?}");
+        check_whole(&file, 40);
+    }
+}
+
+#[test]
+fn not_enough_room_changes_nothing() {
+    let folder = tempfile::tempdir().unwrap();
+    let file = folder.path().join("index.db");
+    plain_index(&file, 30);
+    let before = std::fs::read(&file).unwrap();
+    let error = lock::upgrade_with(&file, &key(), &Hooks { free_bytes: Some(1000), ..Hooks::default() }).unwrap_err();
+    assert!(format!("{error:#}").contains("not enough room"), "{error:#}");
+    assert_eq!(std::fs::read(&file).unwrap(), before);
+    assert_eq!(names(folder.path()), ["index.db"]);
+    assert!(lock::is_plain(&file));
+    // It opens as it did, and a later start with room locks it.
+    drop(Store::open_with(&file, None).unwrap());
+    lock::upgrade(&file, &key()).unwrap();
+    check_whole(&file, 30);
+}
+
+#[test]
+fn a_file_another_program_holds_is_left_alone_and_done_when_it_lets_go() {
+    let folder = tempfile::tempdir().unwrap();
+    let file = folder.path().join("index.db");
+    plain_index(&file, 30);
+    // Another program is in the middle of writing it.
+    let other = Store::open_with(&file, None).unwrap();
+    other.db.execute_batch("BEGIN IMMEDIATE").unwrap();
+    let busy = Hooks { busy: Some(Duration::from_millis(200)), ..Hooks::default() };
+    assert!(lock::upgrade_with(&file, &key(), &busy).is_err());
+    assert!(lock::is_plain(&file));
+    other.db.execute_batch("ROLLBACK").unwrap();
+    drop(other);
+    lock::upgrade_with(&file, &key(), &busy).unwrap();
+    check_whole(&file, 30);
+    assert_eq!(leaks(folder.path()), Vec::<PathBuf>::new());
+}
+
+#[cfg(windows)]
+#[test]
+fn a_file_that_cannot_be_renamed_stops_the_change_before_the_plain_file_is_touched() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let folder = tempfile::tempdir().unwrap();
+    let file = folder.path().join("index.db");
+    plain_index(&file, 30);
+    // A virus scanner, a backup program, a sync client: reads and writes allowed, but no rename or delete.
+    let holder = std::fs::OpenOptions::new().read(true).share_mode(1 | 2).open(&file).unwrap();
+    let error = lock::upgrade(&file, &key()).unwrap_err();
+    assert!(format!("{error:#}").contains("set the plain index aside"), "{error:#}");
+    assert!(lock::is_plain(&file));
+    drop(holder);
+    // The verified copy from the failed try is not trusted: the next start does it again and finishes.
+    lock::upgrade(&file, &key()).unwrap();
+    assert_eq!(names(folder.path()), ["index.db"]);
+    check_whole(&file, 30);
+    assert_eq!(leaks(folder.path()), Vec::<PathBuf>::new());
+}
+
+#[test]
+fn plain_copies_in_backups_are_locked_or_removed() {
+    let folder = tempfile::tempdir().unwrap();
+    let file = folder.path().join("index.db");
+    plain_index(&file, 20);
+    let backups = guard::backups_folder(&file);
+    std::fs::create_dir_all(&backups).unwrap();
+    std::fs::copy(&file, backups.join("index-1.db")).unwrap();
+    // A copy that is not a database at all but starts like one.
+    let mut cut = std::fs::read(&file).unwrap();
+    cut.truncate(5000);
+    std::fs::write(backups.join("index-2.db"), &cut).unwrap();
+    lock::upgrade(&file, &key()).unwrap();
+    assert_eq!(leaks(folder.path()), Vec::<PathBuf>::new());
+    assert!(lock::opens_with(&backups.join("index-1.db"), &key()));
+    assert!(!backups.join("index-2.db").exists());
+}
+
+#[test]
+fn the_index_of_the_released_version_is_locked_with_everything_in_it() {
+    let folder = tempfile::tempdir().unwrap();
+    let file = folder.path().join("index.db");
+    std::fs::copy(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/index-0.5.0.db"), &file).unwrap();
+    let before = Store::open_with(&file, None).unwrap().counts().unwrap();
+    // Plain 0.5.0 text still sits in the file: that is what must go.
+    let plain_bytes = std::fs::read(&file).unwrap();
+    assert!(plain_bytes.windows(8).any(|w| w == b"plumbing"));
+    lock::upgrade(&file, &key()).unwrap();
+    assert!(!std::fs::read(&file).unwrap().windows(8).any(|w| w == b"plumbing"));
+    let (store, recovery) = guard::open_guarded_with(&file, Some(&key())).unwrap();
+    assert!(recovery.is_none());
+    let after = store.counts().unwrap();
+    assert_eq!((before.files, before.segments, before.vectors), (after.files, after.segments, after.vectors));
+    let hits: i64 =
+        store.db.query_row("SELECT COUNT(*) FROM fts WHERE fts MATCH 'plumbing'", [], |r| r.get(0)).unwrap();
+    assert_eq!(hits, 2);
+}
+
+/// The child: locks an index again and again until it is ended.
+#[test]
+fn child_locker() {
+    let Some(file) = std::env::var_os("EFFODIO_LOCK_CHILD") else { return };
+    let _ = lock::upgrade(Path::new(&file), &key());
+}
+
+#[test]
+fn ending_the_program_at_random_moments_never_loses_the_index() {
+    const FILES: usize = 6000;
+    let master = tempfile::tempdir().unwrap();
+    let original = master.path().join("index.db");
+    plain_index(&original, FILES);
+    let size = std::fs::metadata(&original).unwrap().len();
+    let mut ended_midway = 0;
+    for wait in [5u64, 20, 45, 80, 120, 170, 230, 300, 400, 550, 750, 1000] {
+        let folder = tempfile::tempdir().unwrap();
+        let file = folder.path().join("index.db");
+        std::fs::copy(&original, &file).unwrap();
+        let mut child = Command::new(std::env::current_exe().unwrap())
+            .args(["child_locker", "--exact", "--nocapture", "--test-threads=1"])
+            .env("EFFODIO_LOCK_CHILD", &file)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        std::thread::sleep(Duration::from_millis(wait + 150));
+        let alive = child.try_wait().unwrap().is_none();
+        child.kill().ok();
+        child.wait().unwrap();
+        if alive {
+            ended_midway += 1;
+        }
+        lock::upgrade(&file, &key()).unwrap();
+        assert_eq!(names(folder.path()), ["index.db"], "ended after {wait} ms");
+        assert_eq!(leaks(folder.path()), Vec::<PathBuf>::new(), "ended after {wait} ms");
+        check_whole(&file, FILES);
+    }
+    assert!(
+        ended_midway >= 3,
+        "the program finished before it was ended too often ({ended_midway}); index of {size} bytes"
+    );
+}

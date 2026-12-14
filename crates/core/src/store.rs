@@ -3,8 +3,9 @@
 
 use crate::kinds::{FileKind, Modality, SegmentKind};
 use crate::text;
+use crate::vault::{self, Key};
 use anyhow::{bail, Context, Result};
-use rusqlite::{params, Connection, OptionalExtension};
+use rusqlite::{params, Connection, OpenFlags, OptionalExtension};
 use std::path::{Path, PathBuf};
 
 pub const DIMENSION: usize = 768;
@@ -79,6 +80,20 @@ pub struct Counts {
     pub by_kind: Vec<(String, i64)>,
 }
 
+/// A connection to an index file, keyed before anything else is asked of it. Whatever SQLite keeps for the file besides
+/// the file itself (the log, the rollback journal, spilled sort pages) is locked by the same key, and temporary tables
+/// stay in memory.
+pub(crate) fn connect(file: &Path, flags: OpenFlags, key: Option<&Key>) -> Result<Connection> {
+    let db = Connection::open_with_flags(file, flags).with_context(|| format!("can't open {}", file.display()))?;
+    if let Some(key) = key {
+        // A wrong key is an answer, not an event: SQLCipher need not print it.
+        db.execute_batch("PRAGMA cipher_log_level = NONE;").ok();
+        db.execute_batch(&format!("PRAGMA key = \"{}\";", key.pragma()))?;
+        db.pragma_update(None, "temp_store", "MEMORY")?;
+    }
+    Ok(db)
+}
+
 pub struct Store {
     pub db: Connection,
     pub file: PathBuf,
@@ -123,11 +138,20 @@ CREATE TABLE IF NOT EXISTS collections(
 ";
 
 impl Store {
+    /// Opens the index under the key this program holds (see `vault`); with none, as a plain file (tests, tools). A plain
+    /// index met while a key is held is locked first (`lock::upgrade`).
     pub fn open(file: &Path) -> Result<Store> {
+        Store::open_with(file, vault::current().as_ref())
+    }
+
+    pub fn open_with(file: &Path, key: Option<&Key>) -> Result<Store> {
         if let Some(folder) = file.parent() {
             std::fs::create_dir_all(folder).ok();
         }
-        let db = Connection::open(file).with_context(|| format!("can't open {}", file.display()))?;
+        if let Some(key) = key {
+            crate::lock::upgrade(file, key)?;
+        }
+        let db = connect(file, OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_CREATE, key)?;
         db.busy_timeout(std::time::Duration::from_secs(10))?;
         db.pragma_update(None, "journal_mode", "WAL")?;
         db.pragma_update(None, "synchronous", "NORMAL")?;
@@ -137,11 +161,8 @@ impl Store {
     }
 
     pub fn open_read_only(file: &Path) -> Result<Store> {
-        let db = Connection::open_with_flags(
-            file,
-            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
-        )
-        .with_context(|| format!("can't open {}", file.display()))?;
+        let key = vault::current();
+        let db = connect(file, OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX, key.as_ref())?;
         db.busy_timeout(std::time::Duration::from_secs(10))?;
         Ok(Store { db, file: file.to_path_buf() })
     }

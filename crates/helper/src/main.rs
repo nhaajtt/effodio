@@ -364,6 +364,14 @@ fn main() {
     let arguments: Vec<String> = std::env::args().skip(1).collect();
     let command = arguments.first().map(String::as_str).unwrap_or("help");
     let rest = Arguments::parse(arguments.get(1..).unwrap_or_default());
+    // Whatever reads or writes the index or the settings opens the vault first. A key that can't be had is said
+    // plainly and nothing is touched: the app offers to read the files again.
+    if !matches!(command, "model" | "files" | "pack" | "path" | "speed" | "speed-gpu" | "help") {
+        if let Err(error) = effodio_core::vault::ensure() {
+            emit(&json!({"event": "locked", "error": format!("{error:#}")}));
+            std::process::exit(3);
+        }
+    }
     let result = match command {
         "index" => index(&rest),
         "touch" => touch(&rest),

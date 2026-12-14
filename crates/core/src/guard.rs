@@ -2,9 +2,10 @@
 //! put back from a copy when it is found damaged. The index only holds what was read from the person's files, so the
 //! worst outcome is reading them again; the damaged file is kept beside the copies rather than deleted.
 
-use crate::store::Store;
+use crate::store::{connect, Store};
+use crate::vault::{self, Key};
 use anyhow::{bail, Context, Result};
-use rusqlite::{Connection, ErrorCode, OpenFlags};
+use rusqlite::{ErrorCode, OpenFlags};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
@@ -31,12 +32,14 @@ fn copy_path(file: &Path, generation: usize) -> PathBuf {
 
 /// `Ok(true)` for a sound file, `Ok(false)` when the file is damaged, an error when it can't be judged (it is busy, or
 /// can't be read): that is no reason to replace it.
-fn sound(file: &Path) -> Result<bool> {
-    let opened = Connection::open_with_flags(file, OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX);
+fn sound(file: &Path, key: Option<&Key>) -> Result<bool> {
+    let opened = connect(file, OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX, key);
     let db = match opened {
         Ok(db) => db,
-        Err(rusqlite::Error::SqliteFailure(error, _)) if is_damage(error.code) => return Ok(false),
-        Err(error) => return Err(error).with_context(|| format!("can't open {}", file.display())),
+        Err(error) => match error.downcast_ref::<rusqlite::Error>() {
+            Some(rusqlite::Error::SqliteFailure(inner, _)) if is_damage(inner.code) => return Ok(false),
+            _ => return Err(error),
+        },
     };
     db.busy_timeout(Duration::from_secs(10))?;
     let answer: rusqlite::Result<String> = db.query_row("PRAGMA quick_check(1)", [], |row| row.get(0));
@@ -60,8 +63,16 @@ fn beside(file: &Path, suffix: &str) -> PathBuf {
 /// Opens the index for long work. A damaged file is replaced by the newest sound copy, or by a new empty index when
 /// there is none; the damaged one is kept. A file that doesn't exist yet is simply created.
 pub fn open_guarded(file: &Path) -> Result<(Store, Option<Recovery>)> {
-    if !file.exists() || sound(file)? {
-        return Ok((Store::open(file)?, None));
+    open_guarded_with(file, vault::current().as_ref())
+}
+
+pub fn open_guarded_with(file: &Path, key: Option<&Key>) -> Result<(Store, Option<Recovery>)> {
+    if let Some(key) = key {
+        // A plain index from before is locked before anything judges it: under a key it would look damaged.
+        crate::lock::upgrade(file, key)?;
+    }
+    if !file.exists() || sound(file, key)? {
+        return Ok((Store::open_with(file, key)?, None));
     }
     let folder = backups_folder(file);
     std::fs::create_dir_all(&folder)?;
@@ -74,13 +85,13 @@ pub fn open_guarded(file: &Path) -> Result<(Store, Option<Recovery>)> {
         std::fs::remove_file(&lock).ok();
     }
     std::fs::OpenOptions::new().write(true).create_new(true).open(&lock).context("can't start repairing the index")?;
-    let result = repair(file, &folder);
+    let result = repair(file, &folder, key);
     std::fs::remove_file(&lock).ok();
     let recovery = result?;
-    Ok((Store::open(file)?, Some(recovery)))
+    Ok((Store::open_with(file, key)?, Some(recovery)))
 }
 
-fn repair(file: &Path, folder: &Path) -> Result<Recovery> {
+fn repair(file: &Path, folder: &Path, key: Option<&Key>) -> Result<Recovery> {
     let stamp = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
     let damaged = folder.join(format!("damaged-{stamp}.db"));
     std::fs::rename(file, &damaged)?;
@@ -93,7 +104,7 @@ fn repair(file: &Path, folder: &Path) -> Result<Recovery> {
     }
     for generation in 1..=GENERATIONS {
         let copy = copy_path(file, generation);
-        if copy.exists() && sound(&copy).unwrap_or(false) {
+        if copy.exists() && sound(&copy, key).unwrap_or(false) {
             let temporary = beside(file, ".restoring");
             std::fs::copy(&copy, &temporary)?;
             std::fs::rename(&temporary, file)?;
@@ -138,6 +149,10 @@ fn describe(time: SystemTime) -> String {
 /// the last three. The new copy is checked before it takes its place; a failed one changes nothing. Returns whether a
 /// copy was made. Safe while the index is being written to.
 pub fn backup_if_due(file: &Path, every: Duration) -> Result<bool> {
+    backup_if_due_with(file, every, vault::current().as_ref())
+}
+
+pub fn backup_if_due_with(file: &Path, every: Duration, key: Option<&Key>) -> Result<bool> {
     let newest = copy_path(file, 1);
     let fresh = std::fs::metadata(&newest)
         .and_then(|m| m.modified())
@@ -151,13 +166,14 @@ pub fn backup_if_due(file: &Path, every: Duration) -> Result<bool> {
     let temporary = folder.join("index-new.tmp");
     std::fs::remove_file(&temporary).ok();
     {
-        let source = Connection::open_with_flags(file, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        let source = connect(file, OpenFlags::SQLITE_OPEN_READ_ONLY, key)?;
         source.busy_timeout(Duration::from_secs(10))?;
-        let mut target = Connection::open(&temporary)?;
+        // The copy is locked by the same key, page for page: it never exists in the clear.
+        let mut target = connect(&temporary, OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_CREATE, key)?;
         let backup = rusqlite::backup::Backup::new(&source, &mut target)?;
         backup.run_to_completion(256, Duration::from_millis(5), None)?;
     }
-    if !sound(&temporary)? {
+    if !sound(&temporary, key)? {
         std::fs::remove_file(&temporary).ok();
         bail!("the copy of the index did not check out, so the earlier copies were kept");
     }
