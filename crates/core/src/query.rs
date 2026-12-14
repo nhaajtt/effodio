@@ -201,7 +201,8 @@ pub fn parse(input: &str, now: f64) -> Query {
             }
         }
         if token.len() > 2 && token.starts_with('"') && token.ends_with('"') {
-            let phrase = squash(token.trim_matches('"'));
+            // A quote inside the phrase is no part of the words: reading the words again must change nothing.
+            let phrase = squash(&token.trim_matches('"').replace('"', ""));
             if !phrase.is_empty() {
                 query.phrases.push(phrase.clone());
                 words.push(phrase);
