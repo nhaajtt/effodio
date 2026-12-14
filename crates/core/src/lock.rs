@@ -219,6 +219,19 @@ fn stop(hooks: &Hooks, step: Step) -> Result<()> {
     Ok(())
 }
 
+/// How many plain copies of the index are still in `Backups`: they hold the person's content in the clear until they
+/// are locked, which is tried again at every start. Settings, Privacy says so while it is above zero.
+pub fn plain_copies_left(file: &Path) -> usize {
+    let Ok(entries) = std::fs::read_dir(crate::guard::backups_folder(file)) else { return 0 };
+    entries
+        .flatten()
+        .filter(|entry| {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            name.ends_with(".db.plain") || (name.ends_with(".db") && is_plain(&entry.path()))
+        })
+        .count()
+}
+
 /// Whether anything is left to do: a plain index, a half-done change, or a plain copy in `Backups`.
 fn needs_work(file: &Path) -> bool {
     if beside(file, ".plain").exists() || beside(file, ".locking").exists() || (file.exists() && is_plain(file)) {
@@ -227,68 +240,64 @@ fn needs_work(file: &Path) -> bool {
     let Ok(entries) = std::fs::read_dir(crate::guard::backups_folder(file)) else { return false };
     entries.flatten().any(|entry| {
         let name = entry.file_name().to_string_lossy().into_owned();
-        name.ends_with(".locking") || (name.ends_with(".db") && is_plain(&entry.path()))
+        name.ends_with(".locking") || name.ends_with(".db.plain") || (name.ends_with(".db") && is_plain(&entry.path()))
     })
 }
 
 /// Held while one program locks the index: the window and its helpers start together and each opens the index, but only
-/// one may do the change. The file names the program that holds it; one left by a program that was ended is taken over.
-struct Hold(PathBuf);
+/// one may do the change. It is an operating system file lock, which Windows releases the moment the holder ends for
+/// any reason, so a crash can never leave it held and a number that another program has since been given cannot fool it.
+/// The file is in the person's temporary folder, named after the index, so nothing but the index stays in its folder.
+struct Hold(std::fs::File);
 
 impl Drop for Hold {
     fn drop(&mut self) {
-        std::fs::remove_file(&self.0).ok();
+        let _ = self.0.unlock();
     }
 }
 
-#[cfg(windows)]
-fn alive(pid: u32) -> bool {
-    use windows::Win32::Foundation::CloseHandle;
-    use windows::Win32::System::Threading::{GetExitCodeProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
-    // SAFETY: a handle is opened, asked once, and closed.
-    unsafe {
-        let Ok(handle) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else { return false };
-        let mut code = 0u32;
-        let running = GetExitCodeProcess(handle, &mut code).is_ok() && code == 259;
-        let _ = CloseHandle(handle);
-        running
+fn hold_file(file: &Path) -> PathBuf {
+    // FNV-1a over the path: the same name in every program of the same build, with no new dependency.
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for byte in file.to_string_lossy().to_lowercase().bytes() {
+        hash = (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3);
+    }
+    std::env::temp_dir().join(format!("effodio-lock-{hash:016x}"))
+}
+
+/// Whether another program is locking this index right now: the window says "Locking your index" while it is.
+pub fn being_locked(file: &Path) -> bool {
+    let Ok(open) = std::fs::OpenOptions::new().write(true).create(true).truncate(false).open(hold_file(file)) else {
+        return false;
+    };
+    match open.try_lock() {
+        Ok(()) => {
+            let _ = open.unlock();
+            false
+        }
+        Err(std::fs::TryLockError::WouldBlock) => true,
+        Err(_) => false,
     }
 }
 
-#[cfg(not(windows))]
-fn alive(_pid: u32) -> bool {
-    true
+/// For tests: takes the lock as a locking program would, and gives it back when dropped.
+pub fn hold_for_test(file: &Path) -> impl Drop {
+    hold(file).expect("the lock can be taken")
 }
 
 fn hold(file: &Path) -> Result<Hold> {
-    let path = beside(file, ".upgrading");
+    let open = std::fs::OpenOptions::new().write(true).create(true).truncate(false).open(hold_file(file))?;
     let started = std::time::Instant::now();
     loop {
-        match std::fs::OpenOptions::new().write(true).create_new(true).open(&path) {
-            Ok(mut open) => {
-                let _ = write!(open, "{}", std::process::id());
-                return Ok(Hold(path));
-            }
-            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
-                let owner: Option<u32> = std::fs::read_to_string(&path).ok().and_then(|text| text.trim().parse().ok());
-                let young = std::fs::metadata(&path)
-                    .and_then(|m| m.modified())
-                    .map(|t| t.elapsed().unwrap_or_default() < Duration::from_secs(5))
-                    .unwrap_or(true);
-                let gone = match owner {
-                    Some(pid) => pid != std::process::id() && !alive(pid),
-                    None => !young,
-                };
-                if gone {
-                    std::fs::remove_file(&path).ok();
-                    continue;
-                }
+        match open.try_lock() {
+            Ok(()) => return Ok(Hold(open)),
+            Err(std::fs::TryLockError::WouldBlock) => {
                 if started.elapsed() > Duration::from_secs(1800) {
                     bail!("another part of Effodio has been locking the index for over half an hour");
                 }
                 std::thread::sleep(Duration::from_millis(150));
             }
-            Err(error) => return Err(error.into()),
+            Err(std::fs::TryLockError::Error(error)) => return Err(error.into()),
         }
     }
 }
@@ -299,10 +308,14 @@ pub fn upgrade_with(file: &Path, key: &Key, hooks: &Hooks) -> Result<()> {
     }
     let _hold = hold(file)?;
     recover(file, key)?;
-    lock_copies(file, key, hooks)?;
-    if !file.exists() || !is_plain(file) {
-        return Ok(());
+    // The index first: it is what the person searches. The copies after, and nothing about them can undo it.
+    if file.exists() && is_plain(file) {
+        lock_main(file, key, hooks)?;
     }
+    lock_copies(file, key, hooks)
+}
+
+fn lock_main(file: &Path, key: &Key, hooks: &Hooks) -> Result<()> {
     let busy = hooks.busy.unwrap_or(Duration::from_secs(10));
     let folder = file.parent().unwrap_or(Path::new("."));
     let (marker, copy) = (beside(file, ".plain"), beside(file, ".locking"));
@@ -320,17 +333,7 @@ pub fn upgrade_with(file: &Path, key: &Key, hooks: &Hooks) -> Result<()> {
     stop(hooks, Step::Folded)?;
 
     // 2. Room for the copy first: it is about as big as the file, and the plain one stays until the copy is proven.
-    let size = std::fs::metadata(file)?.len();
-    let need = size + size / 4 + (16 << 20);
-    if let Some(free) = hooks.free_bytes.or_else(|| free_on_disk(folder)) {
-        if free < need {
-            bail!(
-                "there is not enough room on the disk to lock the index: {} MB are needed and {} MB are free. Nothing was changed.",
-                need >> 20,
-                free >> 20
-            );
-        }
-    }
+    check_room(folder, std::fs::metadata(file)?.len(), hooks)?;
     write_locked_copy(file, &copy, key, busy).context("couldn't write the locked copy of the index")?;
     stop(hooks, Step::Written)?;
 
@@ -361,37 +364,81 @@ pub fn upgrade_with(file: &Path, key: &Key, hooks: &Hooks) -> Result<()> {
     Ok(())
 }
 
-/// Plain copies from before (`Backups/index-N.db`) are locked the same way; one that can't be read is deleted, since
-/// a copy that can't be opened is no copy and still holds the person's content in the clear.
+fn check_room(folder: &Path, size: u64, hooks: &Hooks) -> Result<()> {
+    let need = size + size / 4 + (16 << 20);
+    if let Some(free) = hooks.free_bytes.or_else(|| free_on_disk(folder)) {
+        if free < need {
+            bail!(
+                "there is not enough room on the disk to lock the index: {} MB are needed and {} MB are free. Nothing was changed.",
+                need >> 20,
+                free >> 20
+            );
+        }
+    }
+    Ok(())
+}
+
+/// Whether the plain file opens and checks out as it is: only a copy that fails this is no copy.
+fn plain_is_sound(file: &Path) -> bool {
+    let Ok(db) = Connection::open_with_flags(file, OpenFlags::SQLITE_OPEN_READ_ONLY) else { return false };
+    db.query_row("PRAGMA quick_check(1)", [], |row| row.get::<_, String>(0)).map(|text| text == "ok").unwrap_or(false)
+}
+
+/// Locks one plain copy with the steps of the main file: locked copy written and read back, the plain one set aside,
+/// the locked one put in its place, the plain one overwritten with zeros and deleted (a rename over it would leave its
+/// blocks as they were).
+fn lock_one(path: &Path, key: &Key, hooks: &Hooks) -> Result<()> {
+    let busy = hooks.busy.unwrap_or(Duration::from_secs(10));
+    let (copy, aside) = (beside(path, ".locking"), beside(path, ".plain"));
+    check_room(path.parent().unwrap_or(Path::new(".")), std::fs::metadata(path)?.len(), hooks)?;
+    write_locked_copy(path, &copy, key, busy)?;
+    if let Err(error) = matches(path, &copy, key) {
+        scrub(&copy).ok();
+        return Err(error);
+    }
+    if let Err(error) = std::fs::rename(path, &aside) {
+        scrub(&copy).ok();
+        return Err(anyhow!("couldn't set the plain copy aside: {error}"));
+    }
+    std::fs::rename(&copy, path)?;
+    scrub(&aside)?;
+    Ok(())
+}
+
+/// Plain copies from before (`Backups/index-N.db`) are locked the same way. A copy is deleted only when it does not
+/// open or fails its own check: that is no copy and still holds content in the clear. Any other trouble (no room, a
+/// file another program holds) keeps it as it is, goes on to the next, and is tried again at the next start;
+/// `plain_copies_left` says how many are waiting so that Settings can tell the person.
 fn lock_copies(file: &Path, key: &Key, hooks: &Hooks) -> Result<()> {
     let folder = crate::guard::backups_folder(file);
     let Ok(entries) = std::fs::read_dir(&folder) else { return Ok(()) };
-    let busy = hooks.busy.unwrap_or(Duration::from_secs(10));
+    let mut first: Option<anyhow::Error> = None; // only the first trouble is kept, for a debugger
     for entry in entries.flatten() {
         let path = entry.path();
         let name = entry.file_name().to_string_lossy().into_owned();
-        if name.ends_with(".locking") {
-            scrub(&path)?;
+        if name.ends_with(".locking") || name.ends_with(".db.plain") {
+            // A leftover of an earlier try. A plain `.plain` leftover is only removed when its copy stands again.
+            let base = folder.join(name.trim_end_matches(".locking").trim_end_matches(".plain"));
+            if name.ends_with(".db.plain") && !base.exists() {
+                std::fs::rename(&path, &base).ok();
+            } else {
+                scrub(&path).ok();
+            }
             continue;
         }
         if !name.ends_with(".db") || !is_plain(&path) {
             continue;
         }
-        let copy = beside(&path, ".locking");
-        let done = write_locked_copy(&path, &copy, key, busy).and_then(|_| matches(&path, &copy, key));
-        match done {
-            Ok(()) => {
-                std::fs::rename(&copy, &path).map_err(|error| anyhow!("{error}"))?;
-            }
-            Err(_) => {
-                scrub(&copy).ok();
-                scrub(&path)?;
-            }
-        }
+        let done = if plain_is_sound(&path) { lock_one(&path, key, hooks) } else { scrub(&path) };
         for suffix in ["-wal", "-shm"] {
             scrub(&beside(&path, suffix)).ok();
         }
+        if let Err(error) = done {
+            first.get_or_insert(error.context(format!("{name} stays as it is and is tried again at the next start")));
+        }
     }
+    // Not an error for the caller: the index is locked and usable. What is left is counted and tried again.
+    drop(first);
     Ok(())
 }
 

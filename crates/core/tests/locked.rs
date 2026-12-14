@@ -310,3 +310,98 @@ fn programs_that_start_together_lock_the_index_once_and_all_open_it() {
     assert_eq!(names(folder.path()), ["index.db"]);
     assert_eq!(leaks(folder.path()), Vec::<PathBuf>::new());
 }
+
+/// A plain backup beside an index, and a file in the way of its locked copy that another program holds.
+#[cfg(windows)]
+fn plain_backup_with_held_copy(folder: &Path, file: &Path) -> (PathBuf, std::fs::File) {
+    use std::os::windows::fs::OpenOptionsExt;
+    let backups = guard::backups_folder(file);
+    std::fs::create_dir_all(&backups).unwrap();
+    let backup = backups.join("index-1.db");
+    std::fs::copy(file, &backup).unwrap();
+    let _ = folder;
+    let held = std::fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .share_mode(0)
+        .open(backups.join("index-1.db.locking"))
+        .unwrap();
+    (backup, held)
+}
+
+#[cfg(windows)]
+#[test]
+fn a_backup_that_could_not_be_locked_is_kept_and_counted_not_deleted() {
+    let folder = tempfile::tempdir().unwrap();
+    let file = folder.path().join("index.db");
+    plain_index(&file, 20);
+    let (backup, held) = plain_backup_with_held_copy(folder.path(), &file);
+    let before = std::fs::read(&backup).unwrap();
+    // The main index is locked first and is whole whatever happens to the copies.
+    let _ = lock::upgrade(&file, &key());
+    assert_eq!(std::fs::read(&backup).unwrap(), before, "the plain backup was changed or deleted");
+    assert!(!lock::is_plain(&file), "the main index must be locked before the copies are tried");
+    assert_eq!(lock::plain_copies_left(&file), 1);
+    drop(held);
+    // At the next start it is locked, and the count goes to zero.
+    lock::upgrade(&file, &key()).unwrap();
+    assert_eq!(lock::plain_copies_left(&file), 0);
+    assert!(lock::opens_with(&backup, &key()));
+    assert_eq!(leaks(folder.path()), Vec::<PathBuf>::new());
+}
+
+#[test]
+fn a_backup_with_no_room_for_its_locked_copy_is_kept_and_main_index_unharmed() {
+    let folder = tempfile::tempdir().unwrap();
+    let file = folder.path().join("index.db");
+    plain_index(&file, 20);
+    let backups = guard::backups_folder(&file);
+    std::fs::create_dir_all(&backups).unwrap();
+    let backup = backups.join("index-1.db");
+    std::fs::copy(&file, &backup).unwrap();
+    let before = std::fs::read(&backup).unwrap();
+    let error = lock::upgrade_with(&file, &key(), &Hooks { free_bytes: Some(1000), ..Hooks::default() }).unwrap_err();
+    assert!(format!("{error:#}").contains("not enough room"), "{error:#}");
+    assert_eq!(std::fs::read(&backup).unwrap(), before);
+    assert!(lock::is_plain(&file));
+    assert_eq!(lock::plain_copies_left(&file), 1);
+}
+
+/// A number written by a program that was ended can be somebody else's now: a long-lived program of the same user.
+#[test]
+fn a_dead_owner_never_makes_the_window_wait_even_when_its_number_belongs_to_another_program_now() {
+    let folder = tempfile::tempdir().unwrap();
+    let file = folder.path().join("index.db");
+    plain_index(&file, 30);
+    let mut stranger = Command::new("ping").args(["-n", "30", "127.0.0.1"]).stdout(Stdio::null()).spawn().unwrap();
+    std::fs::write(folder.path().join("index.db.upgrading"), stranger.id().to_string()).unwrap();
+    let (sender, receiver) = std::sync::mpsc::channel();
+    let target = file.clone();
+    std::thread::spawn(move || {
+        let _ = sender.send(lock::upgrade(&target, &key()).map_err(|error| format!("{error:#}")));
+    });
+    let outcome = receiver.recv_timeout(Duration::from_secs(8));
+    stranger.kill().ok();
+    stranger.wait().ok();
+    assert_eq!(outcome.expect("the window waited for a program that is not locking anything"), Ok(()));
+    check_whole(&file, 30);
+}
+
+#[test]
+fn while_one_part_locks_another_can_tell_and_waits_for_it() {
+    let folder = tempfile::tempdir().unwrap();
+    let file = folder.path().join("index.db");
+    plain_index(&file, 30);
+    assert!(!lock::being_locked(&file));
+    let hold = lock::hold_for_test(&file);
+    assert!(lock::being_locked(&file));
+    let target = file.clone();
+    let waiter = std::thread::spawn(move || lock::upgrade(&target, &key()).map_err(|error| format!("{error:#}")));
+    std::thread::sleep(Duration::from_millis(600));
+    assert!(!waiter.is_finished(), "it did not wait for the part that was locking");
+    drop(hold);
+    assert_eq!(waiter.join().unwrap(), Ok(()));
+    assert!(!lock::being_locked(&file));
+    check_whole(&file, 30);
+}

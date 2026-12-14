@@ -126,7 +126,8 @@ export async function mountSettings(container: HTMLElement): Promise<void> {
           return field(t("settings.hello"), control, t("settings.hello.body"));
         })()
       : h("p", t("settings.hello.missing"));
-    return [h("p", t("settings.privacy.body")), lock, h("h3", t("settings.keep")), h("p", t("settings.keep.body")), phrase, h("div", save, restore), result];
+    const plain = vault.plain_copies > 0 ? [h("p", { role: "status" }, t("settings.privacy.plain", { n: vault.plain_copies }))] : [];
+    return [h("p", t("settings.privacy.body")), ...plain, lock, h("h3", t("settings.keep")), h("p", t("settings.keep.body")), phrase, h("div", save, restore), result];
   };
 
   const draw = () => {

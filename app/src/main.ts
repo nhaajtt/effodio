@@ -1,7 +1,7 @@
 // One page, two faces: the search panel (`#panel`) and the window (`#main`).
 
 import * as api from "./api";
-import { setLanguage } from "./i18n";
+import { setLanguage, t } from "./i18n";
 import { mountLocked } from "./locked";
 import { mountPanel } from "./panel";
 import { applyAppearance } from "./ui";
@@ -24,7 +24,19 @@ async function start(): Promise<void> {
   window.addEventListener("contextmenu", (event) => {
     if (!(event.target instanceof HTMLInputElement || event.target instanceof HTMLTextAreaElement)) event.preventDefault();
   });
-  const vault = await api.vaultState();
+  let vault = await api.vaultState();
+  if (vault.state === "open" && vault.locking) {
+    // Another part of Effodio is locking the index (first start after an update): say so, then go on when it is done.
+    const note = document.createElement("p");
+    note.setAttribute("role", "status");
+    note.textContent = t("status.locking");
+    root.replaceChildren(note);
+    while (vault.locking) {
+      await new Promise((resolve) => setTimeout(resolve, 700));
+      vault = await api.vaultState();
+    }
+    root.replaceChildren();
+  }
   if (vault.state !== "open") {
     mountLocked(root, vault);
     return;

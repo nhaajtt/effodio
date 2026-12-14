@@ -34,6 +34,10 @@ pub struct VaultState {
     message: String,
     hello_supported: bool,
     hello_on: bool,
+    /// Plain copies of the index still waiting in `Backups` to be locked.
+    plain_copies: usize,
+    /// Another part of Effodio is locking the index right now.
+    locking: bool,
 }
 
 #[tauri::command(async)]
@@ -48,6 +52,8 @@ pub fn vault_state() -> VaultState {
         message,
         hello_supported: effodio_core::hello::supported(),
         hello_on: core_vault::hello_on(&core_vault::key_file()),
+        plain_copies: effodio_core::lock::plain_copies_left(&effodio_core::config::index_file()),
+        locking: effodio_core::lock::being_locked(&effodio_core::config::index_file()),
     }
 }
 

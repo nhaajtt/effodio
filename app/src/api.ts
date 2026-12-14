@@ -153,6 +153,8 @@ export interface VaultState {
   message: string;
   hello_supported: boolean;
   hello_on: boolean;
+  plain_copies: number;
+  locking: boolean;
 }
 export const vaultState = () => invoke<VaultState>("vault_state");
 export const vaultRetry = () => invoke<VaultState>("vault_retry");
