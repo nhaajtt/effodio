@@ -61,6 +61,34 @@ pub fn decode_bytes(bytes: &[u8]) -> Result<Picture> {
     Ok(from_dynamic(picture))
 }
 
+/// Puts a cached picture in place whole or not at all: written beside the target first, then renamed to it, so a
+/// crash or a full disk never leaves half a picture under the name that is trusted.
+pub fn write_cache(target: &std::path::Path, bytes: &[u8]) -> Result<()> {
+    let temporary = target.with_extension("tmp");
+    std::fs::write(&temporary, bytes)?;
+    std::fs::rename(&temporary, target)?;
+    Ok(())
+}
+
+/// Whether a cached JPEG or PNG is complete: it starts and ends as such a file does. A cache made by an older version
+/// may hold a file cut short by a crash; that one is made again.
+pub fn is_whole(path: &std::path::Path) -> bool {
+    use std::io::{Read, Seek, SeekFrom};
+    let Ok(mut file) = std::fs::File::open(path) else { return false };
+    let Ok(length) = file.metadata().map(|m| m.len()) else { return false };
+    let (mut head, mut tail) = ([0u8; 8], [0u8; 8]);
+    if length < 16
+        || file.read_exact(&mut head).is_err()
+        || file.seek(SeekFrom::Start(length - 8)).is_err()
+        || file.read_exact(&mut tail).is_err()
+    {
+        return false;
+    }
+    let jpeg = head[..2] == [0xff, 0xd8] && tail[6..] == [0xff, 0xd9];
+    let png = head == *b"\x89PNG\r\n\x1a\n" && tail[..4] == *b"IEND";
+    jpeg || png
+}
+
 /// A picture as JPEG bytes (thumbnails, and frames handed to the interface).
 pub fn jpeg(picture: &Picture, quality: u8) -> Result<Vec<u8>> {
     let mut out = Vec::new();
@@ -138,5 +166,31 @@ mod tests {
         let small = picture.fit(10);
         assert_eq!((small.width, small.height), (10, 5));
         assert!(jpeg(&picture, 80).unwrap().starts_with(&[0xFF, 0xD8]));
+    }
+}
+
+#[cfg(test)]
+mod cache_tests {
+    use super::*;
+
+    #[test]
+    fn a_cut_short_picture_is_not_whole() {
+        let folder = tempfile::tempdir().unwrap();
+        let picture = Picture { width: 64, height: 64, rgb: vec![120; 64 * 64 * 3] };
+        let bytes = jpeg(&picture, 80).unwrap();
+        let good = folder.path().join("good.jpg");
+        write_cache(&good, &bytes).unwrap();
+        assert!(is_whole(&good));
+        assert!(!good.with_extension("tmp").exists());
+        let cut = folder.path().join("cut.jpg");
+        std::fs::write(&cut, &bytes[..bytes.len() / 2]).unwrap();
+        assert!(!is_whole(&cut));
+        assert!(!is_whole(&folder.path().join("missing.jpg")));
+        let png = folder.path().join("a.png");
+        image::RgbImage::from_raw(32, 32, vec![9; 32 * 32 * 3]).unwrap().save(&png).unwrap();
+        assert!(is_whole(&png));
+        let all = std::fs::read(&png).unwrap();
+        std::fs::write(&png, &all[..all.len() - 12]).unwrap();
+        assert!(!is_whole(&png));
     }
 }

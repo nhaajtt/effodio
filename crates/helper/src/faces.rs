@@ -172,7 +172,7 @@ pub fn scan(store: &mut Store, stop: &AtomicBool) -> Result<usize> {
 fn crop(db: &Connection, face: i64) -> Result<std::path::PathBuf> {
     let folder = config::cache_folder().join("faces");
     let target = folder.join(format!("{face}.jpg"));
-    if target.exists() {
+    if images::is_whole(&target) {
         return Ok(target);
     }
     let (path, x, y, w, h): (String, f64, f64, f64, f64) = db.query_row(
@@ -196,7 +196,7 @@ fn crop(db: &Connection, face: i64) -> Result<std::path::PathBuf> {
     }
     let cut = Picture { width: across, height: down, rgb }.fit(192);
     std::fs::create_dir_all(&folder)?;
-    std::fs::write(&target, images::jpeg(&cut, 86)?)?;
+    images::write_cache(&target, &images::jpeg(&cut, 86)?)?;
     Ok(target)
 }
 

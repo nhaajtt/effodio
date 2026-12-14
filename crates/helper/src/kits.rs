@@ -236,9 +236,8 @@ fn get(kit: &'static Kit) -> Result<()> {
             }
         } else {
             let target = config::models_folder().join(part.name);
-            if !target.exists() {
-                fetch(part, &target, before, kit)?;
-            }
+            // Whole and checked, or fetched again (`fetch` answers at once for a file it has already checked).
+            fetch(part, &target, before, kit)?;
         }
         before += part.bytes;
         PROGRESS.lock().unwrap()[slot(kit)].done = before;

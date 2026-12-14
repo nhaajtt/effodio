@@ -271,7 +271,11 @@ fn status(arguments: &Arguments) -> Result<()> {
     let models = config::models_folder();
     let missing: Vec<&str> = effodio_embed::files::ALL
         .iter()
-        .filter(|file| !models.join(file.name).exists())
+        .filter(|file| {
+            let origin = file.url();
+            let wanted = fetch::Wanted { name: file.name, bytes: file.bytes, sha256: file.sha256, origin: &origin };
+            !fetch::intact(&models.join(file.name), &wanted, &mut |_| {}).unwrap_or(false)
+        })
         .map(|file| file.name)
         .collect();
     emit(&json!({

@@ -100,7 +100,7 @@ pub fn thumbnail(path: &Path, side: u32, cache: &Path) -> Result<PathBuf> {
         .unwrap_or(0);
     let key = blake3::hash(format!("{}|{}|{}|{side}", path.display(), metadata.len(), modified).as_bytes());
     let target = cache.join(format!("{}.png", &key.to_hex()[..24]));
-    if target.exists() {
+    if effodio_core::readers::images::is_whole(&target) {
         return Ok(target);
     }
     std::fs::create_dir_all(cache)?;

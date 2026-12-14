@@ -52,6 +52,9 @@ pub struct Options {
     pub max_seconds: f64,
     /// A new video frame is kept when it differs this much from the last one kept.
     pub shot_change: f64,
+    /// Files larger than this are first told apart by their size and their first and last bytes alone; only files
+    /// that still look alike are read whole, later (see `confirm_copies`).
+    pub full_hash_limit: u64,
 }
 
 impl Default for Options {
@@ -65,6 +68,7 @@ impl Default for Options {
             max_passages: 4000,
             max_seconds: 12.0 * 3600.0,
             shot_change: 0.06,
+            full_hash_limit: 256 << 20,
         }
     }
 }
@@ -147,14 +151,66 @@ fn search_name(path: &Path) -> String {
     parts.join(" ")
 }
 
-fn content_hash(path: &Path, size: u64) -> Option<String> {
-    if size > 256 << 20 {
-        return None;
-    }
+/// The whole file's fingerprint: 32 hex digits.
+fn full_hash(path: &Path) -> Option<String> {
     let mut hasher = blake3::Hasher::new();
     let mut file = std::fs::File::open(path).ok()?;
     std::io::copy(&mut file, &mut hasher).ok()?;
     Some(hasher.finalize().to_hex()[..32].to_string())
+}
+
+/// A big file's first fingerprint: its size and its first and last bytes. It starts with "p", which no whole-file
+/// fingerprint does, so the two never equal each other.
+fn partial_hash(path: &Path, size: u64) -> Option<String> {
+    use std::io::{Read, Seek, SeekFrom};
+    let edge = (1u64 << 20).min(size / 4) as usize;
+    let mut file = std::fs::File::open(path).ok()?;
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(&size.to_le_bytes());
+    let mut bytes = vec![0u8; edge];
+    file.read_exact(&mut bytes).ok()?;
+    hasher.update(&bytes);
+    file.seek(SeekFrom::Start(size - edge as u64)).ok()?;
+    file.read_exact(&mut bytes).ok()?;
+    hasher.update(&bytes);
+    Some(format!("p{}", &hasher.finalize().to_hex()[..31]))
+}
+
+fn content_hash(path: &Path, size: u64, limit: u64) -> Option<String> {
+    if size > limit {
+        partial_hash(path, size)
+    } else {
+        full_hash(path)
+    }
+}
+
+/// Reads whole the big files that another file matches by size and by first and last bytes, so that only real copies
+/// end up with the same fingerprint. A big file nothing else resembles is never read whole. Returns how many it read.
+pub fn confirm_copies(store: &Store, stop: &AtomicBool) -> Result<usize> {
+    let mut select = store.db.prepare(
+        "SELECT id, path FROM files WHERE hash LIKE 'p%' AND hash IN
+           (SELECT hash FROM files WHERE hash LIKE 'p%' GROUP BY hash, size HAVING COUNT(*) > 1)",
+    )?;
+    let candidates: Vec<(i64, String)> =
+        select.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?.collect::<std::result::Result<_, _>>()?;
+    drop(select);
+    let mut read = 0;
+    for (id, path) in candidates {
+        if stop.load(Ordering::Relaxed) {
+            break;
+        }
+        // A file that can't be read now is no longer a candidate: it keeps its first fingerprint, with no match left.
+        match full_hash(Path::new(&path)) {
+            Some(hash) => {
+                store.db.execute("UPDATE files SET hash = ? WHERE id = ?", rusqlite::params![hash, id])?;
+                read += 1;
+            }
+            None => {
+                store.db.execute("UPDATE files SET hash = NULL WHERE id = ?", [id])?;
+            }
+        }
+    }
+    Ok(read)
 }
 
 impl<'a, E: Embed> Indexer<'a, E> {
@@ -208,6 +264,9 @@ impl<'a, E: Embed> Indexer<'a, E> {
                 }
             }
         }
+        if !summary.stopped {
+            confirm_copies(self.store, self.stop)?;
+        }
         on_event(Event::Finished {
             indexed: summary.indexed,
             failed: summary.failed,
@@ -225,7 +284,7 @@ impl<'a, E: Embed> Indexer<'a, E> {
         let path = Path::new(&file.path);
         match self.read(file, later) {
             Ok(read) => {
-                let hash = if later { None } else { content_hash(path, file.size) };
+                let hash = if later { None } else { content_hash(path, file.size, self.options.full_hash_limit) };
                 let (state, progress) = match read.more {
                     Some(progress) => ("partial", progress),
                     None => ("done", 0),
@@ -697,6 +756,33 @@ mod tests {
         let hashed: i64 =
             store.db.query_row("SELECT COUNT(*) FROM files WHERE hash IS NOT NULL", [], |r| r.get(0)).unwrap();
         assert_eq!(hashed, 3);
+    }
+
+    #[test]
+    fn big_files_are_read_whole_only_when_another_looks_the_same() {
+        let folder = tempfile::tempdir().unwrap();
+        let files = folder.path().join("files");
+        fs::create_dir_all(&files).unwrap();
+        let text =
+            |middle: &str| format!("{}{middle}{}", "start of the file. ".repeat(300), "end of the file. ".repeat(300));
+        // Same size, same first and last bytes; a and b are the same file, c differs in the middle, d is alone.
+        fs::write(files.join("a.txt"), text("the middle of it, here  ")).unwrap();
+        fs::write(files.join("b.txt"), text("the middle of it, here  ")).unwrap();
+        fs::write(files.join("c.txt"), text("the middle of it, there ")).unwrap();
+        fs::write(files.join("d.txt"), "a different big file. ".repeat(500)).unwrap();
+        fs::write(files.join("small.txt"), "tiny").unwrap();
+        let options = Options { ocr: false, full_hash_limit: 1000, ..Default::default() };
+        let (store, _, _) = indexed(folder.path(), options);
+        let hash = |name: &str| -> Option<String> {
+            store.db.query_row("SELECT hash FROM files WHERE path LIKE ?", [format!("%{name}")], |r| r.get(0)).unwrap()
+        };
+        let (a, b, c, d) =
+            (hash("a.txt").unwrap(), hash("b.txt").unwrap(), hash("c.txt").unwrap(), hash("d.txt").unwrap());
+        assert_eq!(a, b);
+        assert!(!a.starts_with('p') && a.len() == 32, "a copy is read whole: {a}");
+        assert!(!c.starts_with('p') && c != a, "alike at the ends, different inside: {c}");
+        assert!(d.starts_with('p'), "nothing looks like it, so it was never read whole: {d}");
+        assert_eq!(hash("small.txt").unwrap().len(), 32);
     }
 
     #[test]

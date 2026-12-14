@@ -131,10 +131,61 @@ fn download(url: &str, wanted: &Wanted, part: &Path, step: &mut dyn FnMut(Step))
     Ok(from)
 }
 
+/// What was found true of a file the last time its checksum was worked out.
+fn memory_of(folder: &Path) -> serde_json::Map<String, serde_json::Value> {
+    std::fs::read(folder.join("verified.json"))
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
+        .and_then(|value| value.as_object().cloned())
+        .unwrap_or_default()
+}
+
+fn stamp(metadata: &std::fs::Metadata) -> u128 {
+    metadata
+        .modified()
+        .ok()
+        .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|since| since.as_nanos())
+        .unwrap_or(0)
+}
+
+/// Whether the file at `target` is the file wanted. Its SHA-256 is worked out once and remembered with its size and
+/// time of last change (in `verified.json` beside it); until one of those changes, the memory answers. A file that
+/// has its final name but other bytes is not trusted.
+pub fn intact(target: &Path, wanted: &Wanted, step: &mut dyn FnMut(Step)) -> Result<bool> {
+    let Ok(metadata) = std::fs::metadata(target) else { return Ok(false) };
+    if metadata.len() != wanted.bytes {
+        return Ok(false);
+    }
+    let folder = target.parent().unwrap_or(Path::new("."));
+    let key = target.file_name().unwrap_or_default().to_string_lossy().into_owned();
+    let mut memory = memory_of(folder);
+    let now =
+        serde_json::json!({"size": metadata.len(), "modified": stamp(&metadata).to_string(), "sha256": wanted.sha256});
+    if memory.get(&key) == Some(&now) {
+        return Ok(true);
+    }
+    step(Step::Checking);
+    if sha256(target)? != wanted.sha256 {
+        return Ok(false);
+    }
+    memory.insert(key, now);
+    let temporary = folder.join("verified.json.tmp");
+    // The memory only saves work: if it can't be written, the file is checked again next time.
+    if std::fs::write(&temporary, serde_json::Value::Object(memory).to_string()).is_ok() {
+        std::fs::rename(&temporary, folder.join("verified.json")).ok();
+    }
+    Ok(true)
+}
+
 /// Puts the file at `target`, from the first source that has it whole.
 pub fn obtain(wanted: &Wanted, target: &Path, step: &mut dyn FnMut(Step)) -> Result<()> {
-    if target.exists() {
+    if intact(target, wanted, step)? {
         return Ok(());
+    }
+    // Whatever else has the final name is not the file wanted: it goes, and the file is fetched again.
+    if target.exists() {
+        std::fs::remove_file(target)?;
     }
     if let Some(folder) = target.parent() {
         std::fs::create_dir_all(folder)?;
@@ -154,6 +205,7 @@ pub fn obtain(wanted: &Wanted, target: &Path, step: &mut dyn FnMut(Step)) -> Res
         if whole(&part, wanted, step)? {
             std::fs::rename(&part, target)?;
             step(Step::Have(wanted.bytes));
+            intact(target, wanted, &mut |_| {})?;
             return Ok(());
         }
     }
@@ -165,6 +217,7 @@ pub fn obtain(wanted: &Wanted, target: &Path, step: &mut dyn FnMut(Step)) -> Res
                 Ok(from) => {
                     if whole(&part, wanted, step)? {
                         std::fs::rename(&part, target)?;
+                        intact(target, wanted, &mut |_| {})?;
                         return Ok(());
                     }
                     failures.push(format!("{url}: not the file it should be"));
@@ -212,5 +265,31 @@ mod tests {
         // Same size, other bytes: refused, and with nowhere else to get it from, an error.
         assert!(obtain(&bad, &target, &mut |_| {}).is_err());
         assert!(!target.exists() && !partial(&target).exists());
+    }
+
+    #[test]
+    fn a_file_with_its_final_name_is_checked_once_and_again_when_it_changes() {
+        let folder = tempfile::tempdir().unwrap();
+        let mut sha = String::new();
+        let wanted = wanted("model.bin", b"the right bytes", &mut sha);
+        let target = folder.path().join("model.bin");
+        // Right size, wrong bytes: not trusted for having the name.
+        std::fs::write(&target, b"the wrong bytes").unwrap();
+        assert!(!intact(&target, &wanted, &mut |_| {}).unwrap());
+        // The right bytes: worked out, and remembered.
+        std::fs::write(&target, b"the right bytes").unwrap();
+        let mut checked = 0;
+        assert!(intact(&target, &wanted, &mut |_| checked += 1).unwrap());
+        assert_eq!(checked, 1);
+        assert!(intact(&target, &wanted, &mut |_| checked += 1).unwrap());
+        assert_eq!(checked, 1, "the second time the memory answers");
+        // Other bytes of the same size, a later time of change: checked again, and refused.
+        let before = std::fs::metadata(&target).unwrap().modified().unwrap();
+        std::fs::write(&target, b"the wrong bytes").unwrap();
+        let file = std::fs::OpenOptions::new().write(true).open(&target).unwrap();
+        file.set_modified(before + std::time::Duration::from_secs(5)).unwrap();
+        drop(file);
+        assert!(!intact(&target, &wanted, &mut |_| checked += 1).unwrap());
+        assert_eq!(checked, 2);
     }
 }

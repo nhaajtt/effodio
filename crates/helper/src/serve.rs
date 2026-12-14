@@ -517,7 +517,7 @@ impl Session {
                 std::fs::create_dir_all(&folder)?;
                 let name = format!("{}-{page}-{side}.jpg", &digest_hex(path)[..20]);
                 let target = folder.join(name);
-                std::fs::write(&target, images::jpeg(&picture, 85)?)?;
+                images::write_cache(&target, &images::jpeg(&picture, 85)?)?;
                 Ok(json!({"path": target, "width": picture.width, "height": picture.height}))
             }
             "frame" => {
@@ -528,9 +528,9 @@ impl Session {
                 std::fs::create_dir_all(&folder)?;
                 let name = format!("{}-{}-{side}.jpg", &digest_hex(path)[..20], (second * 10.0).round() as u64);
                 let target = folder.join(name);
-                if !target.exists() {
+                if !images::is_whole(&target) {
                     let picture = media::frame_at(Path::new(path), second, side)?;
-                    std::fs::write(&target, images::jpeg(&picture, 82)?)?;
+                    images::write_cache(&target, &images::jpeg(&picture, 82)?)?;
                 }
                 Ok(json!({"path": target}))
             }

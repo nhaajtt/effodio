@@ -3,6 +3,7 @@ pub mod crawler;
 pub mod indexer;
 pub mod insight;
 pub mod kinds;
+pub mod near;
 pub mod query;
 pub mod readers;
 pub mod rules;

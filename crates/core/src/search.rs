@@ -233,6 +233,19 @@ const KIND_WORDS: &[(&str, FileKind)] = &[
 
 /// The content words of a query, folded as the keyword index keeps its text. Kind words and stopwords are dropped:
 /// they say what to look for, not what's in it.
+/// Whether `path` (folded) lies in a folder that `wanted` (folded) names: whole folder names, one after another, among
+/// the folders above the file. "downloads" is not "old-downloads" nor "downloads2"; "photos/2024" is a folder inside one
+/// called photos. A space and an underscore count as the same.
+pub(crate) fn in_folder(path: &str, wanted: &str) -> bool {
+    fn parts(text: &str) -> Vec<String> {
+        text.split(['\\', '/']).filter(|part| !part.is_empty()).map(|part| part.replace('_', " ")).collect()
+    }
+    let mut folders = parts(path);
+    folders.pop();
+    let wanted = parts(wanted);
+    !wanted.is_empty() && folders.windows(wanted.len()).any(|window| window == wanted.as_slice())
+}
+
 pub fn terms(text_in: &str) -> Vec<String> {
     let folded = text::fold(text_in);
     let mut seen = HashSet::new();
@@ -427,7 +440,7 @@ impl Searcher {
     fn allowed(&self, file: i64, query: &Query) -> bool {
         let Some(meta) = self.files.get(&file) else { return false };
         (query.kinds.is_empty() || query.kinds.contains(&meta.kind))
-            && query.folders.iter().all(|folder| meta.path.contains(folder.as_str()))
+            && query.folders.iter().all(|folder| in_folder(&meta.path, folder))
             && (query.extensions.is_empty() || query.extensions.contains(&meta.extension))
             && query.after.is_none_or(|after| meta.modified >= after)
             && query.before.is_none_or(|before| meta.modified <= before)
@@ -775,7 +788,7 @@ impl Searcher {
         };
         {
             let mut select = self.store.db.prepare(
-                "SELECT group_concat(id) FROM files WHERE hash IS NOT NULL GROUP BY hash, size HAVING COUNT(*) > 1",
+                "SELECT group_concat(id) FROM files WHERE hash IS NOT NULL AND hash NOT LIKE 'p%' GROUP BY hash, size HAVING COUNT(*) > 1",
             )?;
             let mut rows = select.query([])?;
             while let Some(row) = rows.next()? {
@@ -794,24 +807,8 @@ impl Searcher {
                         .get(&self.row_file[row])
                         .is_some_and(|m| matches!(m.kind, FileKind::Image | FileKind::Screenshot))
             })
-            .take(20_000)
             .collect();
-        let floats: Vec<Vec<f32>> = pictures
-            .iter()
-            .map(|&row| {
-                let mut out = vec![0f32; DIMENSION];
-                self.halves[row * DIMENSION..(row + 1) * DIMENSION].convert_to_f32_slice(&mut out);
-                out
-            })
-            .collect();
-        let pairs: Vec<(usize, usize)> = (0..floats.len())
-            .into_par_iter()
-            .flat_map_iter(|a| {
-                let floats = &floats;
-                (a + 1..floats.len()).filter(move |&b| dot(&floats[a], &floats[b]) >= threshold).map(move |b| (a, b))
-            })
-            .collect();
-        for (a, b) in pairs {
+        for (a, b) in crate::near::near_pairs(&self.halves, &pictures, threshold, false) {
             join(&mut parent, self.row_file[pictures[a]], self.row_file[pictures[b]]);
         }
         let mut groups: HashMap<i64, Vec<i64>> = HashMap::new();
@@ -1078,6 +1075,28 @@ mod tests {
         assert!(search(&mut searcher, "20419").iter().all(|hit| hit.words == 0.0));
         // Nothing stands out for words that are nowhere.
         assert!(search(&mut searcher, "zzyzx quuxly").is_empty());
+    }
+
+    #[test]
+    fn in_names_whole_folders() {
+        assert!(in_folder("c:\\lib\\downloads\\a.txt", "downloads"));
+        assert!(in_folder("c:\\lib\\downloads\\old\\a.txt", "downloads"));
+        assert!(!in_folder("c:\\lib\\old-downloads\\a.txt", "downloads"));
+        assert!(!in_folder("c:\\lib\\downloads2\\a.txt", "downloads"));
+        // The file's own name is not a folder.
+        assert!(!in_folder("c:\\lib\\downloads", "downloads"));
+        assert!(in_folder("c:\\users\\me\\photos\\2024\\a.jpg", "photos/2024"));
+        assert!(!in_folder("c:\\users\\me\\photos\\x\\2024\\a.jpg", "photos/2024"));
+        assert!(in_folder("c:\\lib\\tai xuong\\a.txt", "tai_xuong"));
+        assert!(!in_folder("c:\\lib\\a.txt", ""));
+        let folder = tempfile::tempdir().unwrap();
+        let files: Vec<(&str, FileKind, &[&str])> = vec![
+            ("Downloads\\a.txt", FileKind::Doc, &["tax return form"]),
+            ("old-downloads\\b.txt", FileKind::Doc, &["tax return form"]),
+            ("downloads2\\c.txt", FileKind::Doc, &["tax return form"]),
+        ];
+        let mut searcher = library(folder.path(), &files);
+        assert_eq!(names(&search(&mut searcher, "tax return in:downloads")), vec!["a.txt"]);
     }
 
     #[test]
