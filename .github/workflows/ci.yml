@@ -83,6 +83,12 @@ jobs:
         run: |
           npm ci
           npx vite build
+      - name: Helper and libraries (the app embeds both, and the folders are not in git)
+        run: |
+          cargo build --locked -p effodio-helper
+          New-Item -ItemType Directory -Force app\src-tauri\binaries, app\src-tauri\libraries | Out-Null
+          Copy-Item target\debug\effodio-helper.exe app\src-tauri\binaries\effodio-helper-x86_64-pc-windows-msvc.exe -Force
+          Copy-Item vendor\llama-cpu\bin\*.dll app\src-tauri\libraries -Force
       - name: Lint
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - name: Tests
