@@ -40,6 +40,35 @@ pub struct Hit {
     pub info: serde_json::Map<String, serde_json::Value>,
     /// False for results that pass the gates but trail far behind the best: shown folded away.
     pub strong: bool,
+    pub why: Why,
+}
+
+/// Why a result was found, as facts the window turns into plain words. Nothing here is a score.
+#[derive(Clone, Debug, Default, Serialize)]
+pub struct Why {
+    /// Words of the question that are in the passage pointed at, as written there.
+    pub words: Vec<String>,
+    /// The passage stands out by meaning for this question.
+    pub meaning: bool,
+    /// The file's name matched.
+    pub name: bool,
+    /// Filters of the query that this file passed: a kind, a folder, a date, a colour, a person, an exact phrase.
+    pub filters: Vec<(String, String)>,
+}
+
+/// The filters a query carries, as (kind, value) pairs.
+fn filters_of(query: &Query) -> Vec<(String, String)> {
+    let mut out: Vec<(String, String)> = Vec::new();
+    out.extend(query.kinds.iter().map(|kind| ("kind".to_string(), kind.as_str().to_string())));
+    out.extend(query.folders.iter().map(|folder| ("in".to_string(), folder.clone())));
+    out.extend(query.extensions.iter().map(|ext| ("ext".to_string(), ext.clone())));
+    out.extend(query.after.map(|seconds| ("after".to_string(), seconds.to_string())));
+    out.extend(query.before.map(|seconds| ("before".to_string(), seconds.to_string())));
+    out.extend(query.colors.iter().map(|color| ("color".to_string(), color.clone())));
+    out.extend(query.sides.iter().map(|side| ("subject".to_string(), side.clone())));
+    out.extend(query.people.iter().map(|person| ("person".to_string(), person.clone())));
+    out.extend(query.phrases.iter().map(|phrase| ("phrase".to_string(), phrase.clone())));
+    out
 }
 
 /// One segment of a file against a query, for the strip that shows where in a recording the matches are.
@@ -109,7 +138,16 @@ pub struct Searcher {
     /// Who is in which files, by folded name, for `person:` filters.
     pub(crate) people: HashMap<String, HashSet<i64>>,
     pub(crate) loaded: bool,
+    /// The highest segment number, read once per load: the size the "common word" limit is a share of.
+    pub(crate) segment_top: Option<i64>,
 }
+
+/// A word found in more than this share of the segments (and in at least `COMMON_FLOOR`) ranks nothing: its weight
+/// is about zero, and reading its whole posting list is what made a query with it slow in a big index.
+const COMMON_SHARE: f64 = 0.05;
+const COMMON_FLOOR: i64 = 500;
+/// A query made only of such words is answered from this many of the newest segments.
+const COMMON_ONLY_ROWS: i64 = 2000;
 
 /// On the map, a file is tied to at most this many others whose centred vector is at least `TIE_FLOOR` close to its
 /// own; a file with none that close is tied to the one nearest it, if that one is at least `TIE_WEAK` close.
@@ -340,6 +378,7 @@ impl Searcher {
             files: HashMap::new(),
             people: HashMap::new(),
             loaded: false,
+            segment_top: None,
         };
         if load_vectors {
             searcher.reload()?;
@@ -369,6 +408,7 @@ impl Searcher {
 
     fn reload_files(&mut self) -> Result<()> {
         self.files.clear();
+        self.segment_top = None;
         let mut select = self.store.db.prepare("SELECT id, kind, path, mtime, info FROM files")?;
         let mut rows = select.query([])?;
         while let Some(row) = rows.next()? {
@@ -447,6 +487,34 @@ impl Searcher {
             && query.colors.iter().all(|color| meta.tones.iter().any(|tone| tone == color))
             && query.sides.iter().all(|side| &meta.focus == side)
             && query.people.iter().all(|name| self.people.get(name).is_some_and(|files| files.contains(&file)))
+    }
+
+    /// Whether a word is in so many segments that it ranks nothing. Counts at most the limit's worth of its postings,
+    /// so asking costs the same for a word in all of them as for one in the limit's share.
+    fn is_common(&mut self, pattern: &str) -> bool {
+        let top = match self.segment_top {
+            Some(top) => top,
+            None => {
+                let top = self
+                    .store
+                    .db
+                    .query_row("SELECT COALESCE(MAX(id), 0) FROM segments", [], |row| row.get::<_, i64>(0))
+                    .unwrap_or(0);
+                self.segment_top = Some(top);
+                top
+            }
+        };
+        let limit = ((top as f64 * COMMON_SHARE) as i64).max(COMMON_FLOOR);
+        let counted: i64 = self
+            .store
+            .db
+            .query_row(
+                "SELECT COUNT(*) FROM (SELECT 1 FROM fts WHERE fts MATCH ?1 LIMIT ?2)",
+                rusqlite::params![pattern, limit],
+                |row| row.get(0),
+            )
+            .unwrap_or(0);
+        counted >= limit
     }
 
     fn is_indexed(&self, pattern: &str) -> bool {
@@ -532,6 +600,17 @@ impl Searcher {
                 patterns[index] = shorter.unwrap_or_else(|| format!("\"{term}\"*"));
             }
         }
+        // Words in nearly every segment rank nothing. Left out when a rarer word is in the query; a query of only such
+        // words reads a bounded set instead, newest first.
+        let common: Vec<bool> = patterns.clone().iter().map(|pattern| self.is_common(pattern)).collect();
+        let only_common = !patterns.is_empty() && common.iter().all(|&is| is);
+        if !only_common {
+            let mut at = 0;
+            patterns.retain(|_| {
+                at += 1;
+                !common[at - 1]
+            });
+        }
         struct WordMatch {
             segment: i64,
             snippet: Option<String>,
@@ -540,10 +619,12 @@ impl Searcher {
         let mut words: HashMap<i64, WordMatch> = HashMap::new();
         let mut coverage: HashMap<i64, f64> = HashMap::new();
         if !patterns.is_empty() {
-            let mut select = self.store.db.prepare(
+            let order = if only_common { "fts.rowid DESC" } else { "bm25(fts, 3.0, 1.0)" };
+            let mut select = self.store.db.prepare(&format!(
                 "SELECT s.file, s.id, fts.original, s.kind FROM fts JOIN segments s ON s.id = fts.rowid
-                 WHERE fts MATCH ? ORDER BY bm25(fts, 3.0, 1.0) LIMIT 2000",
-            )?;
+                 WHERE fts MATCH ? ORDER BY {order} LIMIT {}",
+                if only_common { COMMON_ONLY_ROWS } else { 2000 }
+            ))?;
             let mut rows = select.query([patterns.join(" OR ")])?;
             while let Some(row) = rows.next()? {
                 let file: i64 = row.get(0)?;
@@ -562,12 +643,23 @@ impl Searcher {
             }
             drop(rows);
             if !words.is_empty() {
-                let files: Vec<String> = words.keys().map(i64::to_string).collect();
-                let sql = format!(
-                    "SELECT DISTINCT s.file FROM fts JOIN segments s ON s.id = fts.rowid
-                     WHERE fts MATCH ? AND s.file IN ({})",
-                    files.join(",")
-                );
+                // A bounded set is checked at the segments it came from; reading the whole posting list of a common
+                // word to find which of 200 files hold it is what this exists to avoid.
+                let sql = if only_common {
+                    let segments: Vec<String> = words.values().map(|found| found.segment.to_string()).collect();
+                    format!(
+                        "SELECT DISTINCT s.file FROM fts JOIN segments s ON s.id = fts.rowid
+                         WHERE fts MATCH ? AND fts.rowid IN ({})",
+                        segments.join(",")
+                    )
+                } else {
+                    let files: Vec<String> = words.keys().map(i64::to_string).collect();
+                    format!(
+                        "SELECT DISTINCT s.file FROM fts JOIN segments s ON s.id = fts.rowid
+                         WHERE fts MATCH ? AND s.file IN ({})",
+                        files.join(",")
+                    )
+                };
                 let mut each = self.store.db.prepare(&sql)?;
                 for pattern in &patterns {
                     let mut rows = each.query([pattern])?;
@@ -613,11 +705,11 @@ impl Searcher {
             .filter(|&&(z, cosine, _)| z >= settings.gate && cosine >= floor)
             .map(|&(_, cosine, _)| cosine)
             .fold(f64::NAN, f64::max);
-        let by_meaning = |z: f64, cosine: f64| {
+        let stands_out = |z: f64, cosine: f64| {
             cosine >= floor && (z >= settings.gate || (z >= 1.0 && cosine >= top_cosine - settings.near))
         };
         let mut candidates: HashSet<i64> =
-            best.iter().filter(|(_, &(z, cosine, _))| by_meaning(z, cosine)).map(|(&file, _)| file).collect();
+            best.iter().filter(|(_, &(z, cosine, _))| stands_out(z, cosine)).map(|(&file, _)| file).collect();
         candidates.extend(coverage.iter().filter(|(_, &share)| share >= 0.5).map(|(&file, _)| file));
         if let Some(required) = &required {
             // An exact phrase is enough to qualify, and nothing without it does.
@@ -657,7 +749,7 @@ impl Searcher {
             let semantic = best.get(&file).copied();
             let keyword = words.get(&file);
             // Point at the best segment by meaning if it stands out; else at the segment the words matched.
-            let by_meaning = semantic.is_some_and(|(z, cosine, _)| by_meaning(z, cosine) || keyword.is_none());
+            let by_meaning = semantic.is_some_and(|(z, cosine, _)| stands_out(z, cosine) || keyword.is_none());
             let segment = match (by_meaning, semantic, keyword) {
                 (true, Some((_, _, row)), _) => self.row_segment[row],
                 (_, _, Some(found)) => found.segment,
@@ -686,6 +778,16 @@ impl Searcher {
                     snippet = text::snippet(&original, &terms, 90);
                 }
             }
+            let why = Why {
+                words: if terms.is_empty() {
+                    Vec::new()
+                } else {
+                    self.text_of(segment)?.map(|original| text::matched_words(&original, &terms)).unwrap_or_default()
+                },
+                meaning: semantic.is_some_and(|(z, cosine, _)| stands_out(z, cosine)),
+                name: SegmentKind::parse(&kind_text) == SegmentKind::Name && coverage.contains_key(&file),
+                filters: filters_of(query),
+            };
             hits.push(Hit {
                 file,
                 path: row.path,
@@ -703,6 +805,7 @@ impl Searcher {
                 size: row.size,
                 info: row.info,
                 strong: top <= 0.0 || score >= top * 0.5 || keyword.is_some_and(|found| found.rank <= 3 && lookup),
+                why,
             });
         }
         Ok(hits)

@@ -439,3 +439,55 @@ fn while_one_part_locks_another_can_tell_and_waits_for_it() {
     assert!(!lock::being_locked(&file));
     check_whole(&file, 30);
 }
+
+/// What the searches of the benchmark's kind answer: file, segment and quoted words, in order.
+fn answers(file: &Path, key: Option<&Key>, texts: &[&str]) -> Vec<Vec<(i64, i64, Option<String>)>> {
+    use effodio_core::search::{Searcher, Settings};
+    let mut searcher = Searcher::new(Store::open_with(file, key).unwrap(), true).unwrap();
+    let settings = Settings { floor: 0.0, ..Settings::default() };
+    texts
+        .iter()
+        .map(|text| {
+            let vector = FakeEmbed::vector(text);
+            let hits =
+                searcher.search(&effodio_core::query::parse(text, 0.0), Some(&vector), None, None, &settings).unwrap();
+            hits.into_iter().map(|hit| (hit.file, hit.segment, hit.excerpt)).collect()
+        })
+        .collect()
+}
+
+#[test]
+fn the_same_searches_give_the_same_answers_before_and_after_the_lock_even_with_gaps_in_the_numbers() {
+    let folder = tempfile::tempdir().unwrap();
+    let file = folder.path().join("index.db");
+    plain_index(&file, 60);
+    {
+        // Files that went away leave gaps in the segment numbers, as an index that has been used does.
+        let store = Store::open_with(&file, None).unwrap();
+        store
+            .db
+            .execute_batch(
+                "DELETE FROM fts WHERE rowid IN (SELECT id FROM segments WHERE file % 4 = 0);
+                 DELETE FROM segments WHERE file % 4 = 0;
+                 DELETE FROM files WHERE id % 4 = 0;",
+            )
+            .unwrap();
+    }
+    let texts = ["tide table 7", "harbour tide", "Zanzibar-lease-8841", "tide table 31", "table", "harbour file 22"];
+    let before = answers(&file, None, &texts);
+    assert!(before.iter().any(|hits| !hits.is_empty()));
+    lock::upgrade(&file, &key()).unwrap();
+    let after = answers(&file, Some(&key()), &texts);
+    assert_eq!(before, after, "the searches answer differently after the lock");
+    // And the numbers themselves are the same: every word row stands at the number of its segment.
+    let store = Store::open_with(&file, Some(&key())).unwrap();
+    let crossed: i64 = store
+        .db
+        .query_row(
+            "SELECT COUNT(*) FROM fts f JOIN segments s ON s.id = f.rowid WHERE f.original IS NOT s.excerpt AND s.kind = 'chunk'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(crossed, 0, "word rows joined to other segments' numbers");
+}

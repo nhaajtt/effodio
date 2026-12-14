@@ -126,6 +126,8 @@ jobs:
         run: npm audit
       - name: Types
         run: npx tsc --noEmit
+      - name: Tests
+        run: npm test
       - name: Build
         run: npx vite build
 

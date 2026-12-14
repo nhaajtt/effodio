@@ -100,7 +100,7 @@ fn main() {
     if std::env::var_os("EFFODIO_SCALE_LOCKED").is_some() {
         effodio_core::vault::install(effodio_core::vault::Key::random().unwrap());
     }
-    println!("segments,files,index_mb,load_s,memory_gain_mb,p50_ms_meaning,p95_ms_meaning,p50_ms_rare_word,p95_ms_rare_word,p50_ms_common_word,p95_ms_common_word,found_first");
+    println!("segments,files,index_mb,load_s,memory_gain_mb,p50_ms_meaning,p95_ms_meaning,p50_ms_rare_word,p95_ms_rare_word,p50_ms_common_word,p95_ms_common_word,p50_ms_only_common,p95_ms_only_common,found_first");
     for size in arguments[1..].iter().map(|n| n.parse::<usize>().unwrap()) {
         let file = folder.join(format!("scale-{size}.db"));
         std::fs::remove_file(&file).ok();
@@ -114,7 +114,8 @@ fn main() {
         let load = started.elapsed().as_secs_f64();
         let gain = memory_mb() - before;
         let settings = Settings { floor: 0.0, ..Settings::default() };
-        let (mut meaning, mut rare, mut words, mut first, mut tried) = (Vec::new(), Vec::new(), Vec::new(), 0, 0);
+        let (mut meaning, mut rare, mut words, mut only, mut first, mut tried) =
+            (Vec::new(), Vec::new(), Vec::new(), Vec::new(), 0, 0);
         for pair in planted.chunks(2) {
             let segment = pair[0][0] as usize;
             let mut vector = pair[1].clone();
@@ -136,19 +137,27 @@ fn main() {
             let started = Instant::now();
             searcher.search(&with_words, Some(&vector), None, None, &settings).unwrap();
             words.push(started.elapsed().as_secs_f64() * 1000.0);
+            // Only a word that is in every segment.
+            let only_common = query::parse("note", 0.0);
+            let started = Instant::now();
+            searcher.search(&only_common, Some(&vector), None, None, &settings).unwrap();
+            only.push(started.elapsed().as_secs_f64() * 1000.0);
         }
         meaning.sort_by(|a, b| a.partial_cmp(b).unwrap());
         rare.sort_by(|a, b| a.partial_cmp(b).unwrap());
         words.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        only.sort_by(|a, b| a.partial_cmp(b).unwrap());
         println!(
-            "{size},{},{index_mb:.0},{load:.1},{gain:.0},{:.1},{:.1},{:.1},{:.1},{:.1},{:.1},{first}/{tried}",
+            "{size},{},{index_mb:.0},{load:.1},{gain:.0},{:.1},{:.1},{:.1},{:.1},{:.1},{:.1},{:.1},{:.1},{first}/{tried}",
             size.div_ceil(3),
             percentile(&meaning, 0.5),
             percentile(&meaning, 0.95),
             percentile(&rare, 0.5),
             percentile(&rare, 0.95),
             percentile(&words, 0.5),
-            percentile(&words, 0.95)
+            percentile(&words, 0.95),
+            percentile(&only, 0.5),
+            percentile(&only, 0.95)
         );
         drop(searcher);
         for suffix in ["", "-wal", "-shm"] {

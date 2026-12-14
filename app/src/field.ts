@@ -4,6 +4,7 @@
 
 import * as api from "./api";
 import { Kind } from "./api";
+import { Instances } from "./instances";
 import { clock, fileName } from "./ui";
 
 export interface Point {
@@ -168,7 +169,7 @@ export class Field {
   private byFile = new Map<number, Tile>();
   private gl: WebGL2RenderingContext;
   private uniforms: Record<string, WebGLUniformLocation | null> = {};
-  private data = new Float32Array(0);
+  private instances = new Instances(STRIDE);
   private buffer: WebGLBuffer;
   private small: WebGLTexture;
   private big: WebGLTexture;
@@ -222,6 +223,10 @@ export class Field {
     gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
     this.buffer = gl.createBuffer()!;
     gl.bindBuffer(gl.ARRAY_BUFFER, this.buffer);
+    this.instances.onGrow = () => {
+      gl.bindBuffer(gl.ARRAY_BUFFER, this.buffer);
+      gl.bufferData(gl.ARRAY_BUFFER, this.instances.data.byteLength, gl.DYNAMIC_DRAW);
+    };
     for (let index = 0; index < 3; index++) {
       gl.enableVertexAttribArray(index + 1);
       gl.vertexAttribPointer(index + 1, 4, gl.FLOAT, false, STRIDE * 4, index * 16);
@@ -322,11 +327,6 @@ export class Field {
     for (const tile of arrived) {
       const [x, y, w, h, z] = this.spot(tile);
       tile.now = [mix(x, this.width / 2, 0.15), mix(y, this.height / 2, 0.15), w * 0.45, h * 0.45, z - 900, 0, 0];
-    }
-    const room = (this.tiles.length + 128) * STRIDE;
-    if (this.data.length < room) {
-      this.data = new Float32Array(room * 2);
-      this.gl.bufferData(this.gl.ARRAY_BUFFER, this.data.byteLength, this.gl.DYNAMIC_DRAW);
     }
     this.travel();
   }
@@ -542,10 +542,10 @@ export class Field {
       tile.now = t >= 1 ? target : blend(tile.from, target, settle(t));
     }
     const order = [...this.tiles, ...this.empty].sort((a, b) => a.now[4] - b.now[4]);
-    let count = 0;
+    this.instances.reset();
     const put = (spot: Spot, layer: number, sharp: number, shown: number, turn: number, kind: number) => {
       const [x, y, w, h, z, alpha, grey] = spot;
-      this.data.set([x, y, w, h, z, layer, alpha, grey, sharp, shown, turn, kind], count++ * STRIDE);
+      this.instances.put([x, y, w, h, z, layer, alpha, grey, sharp, shown, turn, kind]);
     };
     const focus = this.place === "map" ? (this.hovered ?? this.focus) : null;
     let lines = !focus;
@@ -567,9 +567,10 @@ export class Field {
       put(tile.now, tile.layer, tile.sharp, shown, 0, 0);
     }
     gl.clear(gl.COLOR_BUFFER_BIT);
+    const count = this.instances.rows;
     if (count) {
       gl.bindBuffer(gl.ARRAY_BUFFER, this.buffer);
-      gl.bufferSubData(gl.ARRAY_BUFFER, 0, this.data, 0, count * STRIDE);
+      gl.bufferSubData(gl.ARRAY_BUFFER, 0, this.instances.data, 0, count * STRIDE);
       gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, count);
     }
     if (this.place === "map") this.name(clamp(age / 1.2));

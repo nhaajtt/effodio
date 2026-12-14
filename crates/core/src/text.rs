@@ -191,6 +191,30 @@ pub fn snippet(original: &str, terms: &[String], radius: usize) -> Option<String
     Some(out.split_whitespace().collect::<Vec<_>>().join(" "))
 }
 
+/// The words of `original`, as written, that one of `terms` (folded) matches, each once, in the order they appear.
+pub fn matched_words(original: &str, terms: &[String]) -> Vec<String> {
+    let (folded, offsets) = fold_with_offsets(original);
+    let mut found: Vec<String> = Vec::new();
+    let mut at = 0;
+    for word in folded.split(|c: char| !c.is_alphanumeric()) {
+        let start = at;
+        at += word.len() + folded[at + word.len()..].chars().next().map_or(0, char::len_utf8);
+        if word.is_empty() {
+            continue;
+        }
+        let hit = terms
+            .iter()
+            .any(|term| word == term || (term.len() >= 3 && word.starts_with(term.as_str())) || stem_equal(word, term));
+        if hit {
+            let written = original[offsets[start]..offsets[start + word.len()]].to_string();
+            if !found.iter().any(|known| known.to_lowercase() == written.to_lowercase()) {
+                found.push(written);
+            }
+        }
+    }
+    found
+}
+
 /// A cheap stand-in for the index's stemming, for highlighting: the same word with a common English ending.
 fn stem_equal(word: &str, term: &str) -> bool {
     let strip = |w: &str| -> String {

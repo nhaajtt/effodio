@@ -22,6 +22,7 @@ try {
   Push-Location app
   try {
     Step "types" { npx tsc --noEmit }
+    Step "interface tests" { npm test }
     Step "interface build" { npx vite build --outDir (Join-Path $scratch "dist") --emptyOutDir --logLevel warn }
   } finally { Pop-Location }
 } finally { Pop-Location }

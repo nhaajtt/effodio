@@ -154,12 +154,32 @@ fn matches(plain: &Path, locked: &Path, key: &Key) -> Result<()> {
         bail!("the locked copy has other tables than the file it was made from");
     }
     for name in names {
+        let quoted = name.replace('"', "\"\"");
         let count = |db: &Connection| -> Result<i64> {
-            Ok(db.query_row(&format!("SELECT COUNT(*) FROM \"{}\"", name.replace('"', "\"\"")), [], |row| row.get(0))?)
+            Ok(db.query_row(&format!("SELECT COUNT(*) FROM \"{quoted}\""), [], |row| row.get(0))?)
         };
         let (a, b) = (count(&before)?, count(&after)?);
         if a != b {
             bail!("the locked copy has {b} rows in {name} where the file had {a}");
+        }
+        // The numbers of the rows are part of the content: word rows are joined to segments by them. (The word index's
+        // own blocks are skipped: they are numbered by the index, not by the person's files.)
+        if name.starts_with("fts_data") || name.starts_with("fts_idx") {
+            continue;
+        }
+        let sum = |db: &Connection| -> Option<(i64, i64)> {
+            db.query_row(
+                &format!("SELECT COALESCE(SUM(rowid), 0), COALESCE(SUM(rowid * rowid % 1000003), 0) FROM \"{quoted}\""),
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .ok()
+        };
+        // A table without a rowid has nothing to compare.
+        if let (Some(a), Some(b)) = (sum(&before), sum(&after)) {
+            if a != b {
+                bail!("the locked copy numbers the rows of {name} differently from the file it was made from");
+            }
         }
     }
     Ok(())
