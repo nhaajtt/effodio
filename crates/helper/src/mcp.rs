@@ -5,7 +5,7 @@
 //! of assistants again before every request, so switching one off ends it at once.
 
 use anyhow::Result;
-use effodio_core::assistants::{self, Assistant, Denied, Rate};
+use effodio_core::assistants::{self, Assistant, Denied, Guard, Rate};
 use effodio_core::config::{self, Config};
 use effodio_core::exposed;
 use effodio_core::kinds::FileKind;
@@ -23,6 +23,7 @@ const MAX_RESULTS: usize = 10;
 const MAX_ANSWER_CHARS: usize = 12_000;
 const MAX_READ_CHARS: usize = 8_000;
 const SNIPPET_CHARS: usize = 300;
+const LIST_PAGE: usize = 100;
 const SECRET_VARIABLE: &str = "EFFODIO_ASSISTANT_SECRET";
 const SUPPORTED: [&str; 4] = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
 
@@ -77,6 +78,18 @@ fn marked(name: &str, text: &str) -> String {
     let safe = text.replace("</untrusted_file_text", "</untrusted_file_text_");
     let name = name.replace(['"', '<', '>'], "_");
     format!("<untrusted_file_text file=\"{name}\">\n{safe}\n</untrusted_file_text>")
+}
+
+/// The folders of the assistant that may still be given, now.
+fn assistant_folders(assistant: &Assistant, guard: &Guard) -> Vec<String> {
+    assistant
+        .folders
+        .iter()
+        .filter(|f| {
+            std::fs::canonicalize(f).is_ok_and(|now| assistants::plain(&now) == **f && guard.refusal(&now).is_none())
+        })
+        .cloned()
+        .collect()
 }
 
 fn clip(text: &str, chars: usize) -> String {
@@ -163,16 +176,26 @@ impl Door {
     }
 
     fn search(&mut self, args: &Value, given: &mut Vec<String>) -> Result<String, ()> {
-        let query = args["query"].as_str().ok_or(())?.trim();
+        let query = args["query"].as_str().ok_or(())?.trim().to_string();
+        let query = query.as_str();
         if query.is_empty() || query.chars().count() > 300 {
             return Err(());
         }
         let limit = (args["limit"].as_u64().unwrap_or(5) as usize).clamp(1, MAX_RESULTS);
-        let found = self
-            .session()
-            .map_err(|_| ())?
-            .handle(&json!({"op": "search", "q": query, "limit": 60}))
-            .map_err(|_| ())?;
+        let guard = Guard::current();
+        let scope: Vec<Value> = assistant_folders(&self.assistant, &guard).into_iter().map(Value::String).collect();
+        // The candidates are chosen among the shared files only, before anything is ranked. Without the model the
+        // words alone are used.
+        let found = {
+            let session = self.session().map_err(|_| ())?;
+            let by_meaning = json!({"op": "search", "q": query, "limit": 60, "scope_folders": scope});
+            match session.handle(&by_meaning) {
+                Ok(found) => found,
+                Err(_) => session
+                    .handle(&json!({"op": "search", "q": query, "limit": 60, "scope_folders": by_meaning["scope_folders"], "words_only": true}))
+                    .map_err(|_| ())?,
+            }
+        };
         let assistant = self.assistant.clone();
         let mut out = String::from(UNTRUSTED);
         let mut count = 0;
@@ -181,7 +204,7 @@ impl Door {
                 break;
             }
             let Some(path) = hit["path"].as_str() else { continue };
-            let Ok(real) = assistants::judge(path, &assistant, false) else { continue };
+            let Ok(real) = assistants::judge_with(path, &assistant, false, &guard) else { continue };
             if self.clear(&real).is_none() {
                 continue;
             }
@@ -189,7 +212,8 @@ impl Door {
             let name = shown.rsplit(['\\', '/']).next().unwrap_or(&shown).to_string();
             let snippet = clip(&hit["excerpt"].as_str().unwrap_or_default().replace(['«', '»'], ""), SNIPPET_CHARS);
             let place = hit["loc"].as_f64().map(|n| format!(" (place {n})")).unwrap_or_default();
-            out.push_str(&format!("\n\nfile: {shown}{place}\n{}", marked(&name, &snippet)));
+            // The path is a stranger's text too (a file name): it stands inside the marked part.
+            out.push_str(&format!("\n\n{}", marked(&name, &format!("file: {shown}{place}\n{snippet}"))));
             given.push(shown);
             count += 1;
         }
@@ -202,7 +226,9 @@ impl Door {
     fn read(&mut self, args: &Value, given: &mut Vec<String>) -> Result<String, ()> {
         let requested = args["path"].as_str().ok_or(())?;
         let assistant = self.assistant.clone();
-        let real = assistants::judge(requested, &assistant, false).map_err(|Denied| ())?;
+        // Opened once, in a way that nobody can swap it or its folders until this answer is made.
+        let held = assistants::hold(requested, &assistant, &Guard::current()).map_err(|Denied| ())?;
+        let real = held.real.clone();
         let (_, kind) = self.clear(&real).ok_or(())?;
         let pieces = exposed::read_pieces(&real, kind, self.config.ocr);
         let text = pieces.join("\n\n");
@@ -227,45 +253,52 @@ impl Door {
 
     fn list(&mut self, args: &Value, given: &mut Vec<String>) -> Result<String, ()> {
         let assistant = self.assistant.clone();
+        let guard = Guard::current();
         let Some(folder) = args["folder"].as_str().filter(|f| !f.is_empty()) else {
-            return Ok(format!("Shared folders:\n{}", assistant.folders.join("\n")));
+            return Ok(format!("Shared folders:\n{}", assistant_folders(&assistant, &guard).join("\n")));
         };
-        let real = assistants::judge(folder, &assistant, true).map_err(|Denied| ())?;
+        let real = assistants::judge_with(folder, &assistant, true, &guard).map_err(|Denied| ())?;
         let prefix = format!("{}\\", assistants::plain(&real).trim_end_matches('\\'));
-        let offset = args["offset"].as_u64().unwrap_or(0) as i64;
+        // The place to go on from counts only files that may be shown, so that a gap tells nothing about the others.
+        let skip = args["offset"].as_u64().unwrap_or(0) as usize;
         let like = format!("{}%", prefix.replace('^', "^^").replace('%', "^%").replace('_', "^_"));
-        let rows: Vec<(i64, String, i64, f64)> = {
-            let db = &self.store.db;
-            let mut select = db
-                .prepare("SELECT id, path, size, mtime FROM files WHERE path LIKE ?1 ESCAPE '^' ORDER BY path LIMIT 300 OFFSET ?2")
-                .map_err(|_| ())?;
-            let rows = select
-                .query_map(effodio_core::rusqlite::params![like, offset], |r| {
-                    Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
-                })
-                .map_err(|_| ())?
-                .filter_map(|r| r.ok())
-                .collect();
-            rows
-        };
-        let mut out = String::from(UNTRUSTED);
-        let mut shown = 0;
-        for (id, path, size, mtime) in rows {
-            if shown >= 100 {
-                break;
-            }
-            let Ok(real_file) = assistants::judge(&path, &assistant, false) else { continue };
-            let clean = {
+        let mut shown_paths: Vec<String> = Vec::new();
+        let mut after = String::new();
+        'rows: loop {
+            let rows: Vec<(i64, String, i64, f64)> = {
                 let db = &self.store.db;
-                exposed::seen_clean(db, id, size as u64, mtime) == Some(true)
+                let mut select = db
+                    .prepare("SELECT id, path, size, mtime FROM files WHERE path LIKE ?1 ESCAPE '^' AND path > ?2 ORDER BY path LIMIT 300")
+                    .map_err(|_| ())?;
+                let rows = select
+                    .query_map(effodio_core::rusqlite::params![like, after], |r| {
+                        Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+                    })
+                    .map_err(|_| ())?
+                    .filter_map(|r| r.ok())
+                    .collect();
+                rows
             };
-            if !clean {
-                continue;
+            let Some(last) = rows.last().map(|r| r.1.clone()) else { break };
+            after = last;
+            for (id, path, size, mtime) in rows {
+                let Ok(real_file) = assistants::judge_with(&path, &assistant, false, &guard) else { continue };
+                if exposed::seen_clean(&self.store.db, id, size as u64, mtime) != Some(true) {
+                    continue;
+                }
+                shown_paths.push(assistants::plain(&real_file));
+                if shown_paths.len() > skip + LIST_PAGE {
+                    break 'rows;
+                }
             }
-            let text = assistants::plain(&real_file);
-            out.push_str(&format!("\n{}", marked("name", &text)));
-            given.push(text);
-            shown += 1;
+        }
+        let mut out = String::from(UNTRUSTED);
+        for text in shown_paths.iter().skip(skip).take(LIST_PAGE) {
+            out.push_str(&format!("\n{}", marked("name", text)));
+            given.push(text.clone());
+        }
+        if shown_paths.len() > skip + LIST_PAGE {
+            out.push_str(&format!("\n\nMore follows: ask again with offset {}.", skip + LIST_PAGE));
         }
         Ok(out)
     }
@@ -320,6 +353,7 @@ pub fn run(arguments: &[String], database: &Path) -> Result<()> {
         }
         // Switched off, removed, ended: nothing more is answered, from this very request on.
         if !door.still_allowed(&secret) {
+            let _ = assistants::log(&door.store.db, &door.assistant.name, &method, "", &[], "switched off or ended");
             send(&failure(&id, -32001, "this assistant is switched off"));
             return Ok(());
         }
@@ -339,11 +373,17 @@ pub fn run(arguments: &[String], database: &Path) -> Result<()> {
                 let name = request["params"]["name"].as_str().unwrap_or_default().to_string();
                 let args = request["params"]["arguments"].clone();
                 if !door.rate.allow() {
+                    // A refused request is also a request: it is written down, and nothing else happens.
+                    let _ = assistants::log(&door.store.db, &door.assistant.name, &name, "", &[], "too many requests");
                     json!({"jsonrpc": "2.0", "id": id, "result": {"content": [{"type": "text", "text": "Too many requests. Wait a minute."}], "isError": true}})
                 } else {
-                    let (text, is_error, asked, given) = door.call(&name, &args);
+                    let (mut text, mut is_error, asked, mut given) = door.call(&name, &args);
                     let note = if is_error { "refused" } else { "" };
-                    let _ = assistants::log(&door.store.db, &door.assistant.name, &name, &asked, &given, note);
+                    // Written first, given afterwards: when the record cannot be made, nothing is given.
+                    if assistants::log(&door.store.db, &door.assistant.name, &name, &asked, &given, note).is_err() {
+                        (text, is_error, given) = (NOT_AVAILABLE.to_string(), true, Vec::new());
+                    }
+                    let _ = given;
                     json!({"jsonrpc": "2.0", "id": id, "result": {"content": [{"type": "text", "text": text}], "isError": is_error}})
                 }
             }

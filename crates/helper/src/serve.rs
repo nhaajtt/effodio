@@ -182,14 +182,33 @@ impl Session {
         }
     }
 
+    /// The numbers of the files that lie in one of `folders` (whole folder names, any case).
+    fn files_under<'a>(&self, folders: impl Iterator<Item = &'a str>) -> Result<HashSet<i64>> {
+        let mut found = HashSet::new();
+        let mut select = self.searcher.store.db.prepare("SELECT id FROM files WHERE path LIKE ?1 ESCAPE '^'")?;
+        for folder in folders {
+            let like = format!(
+                "{}\\%",
+                folder.trim_end_matches('\\').replace('^', "^^").replace('%', "^%").replace('_', "^_")
+            );
+            for id in select.query_map([like], |row| row.get::<_, i64>(0))? {
+                found.insert(id?);
+            }
+        }
+        Ok(found)
+    }
+
     fn hits(
         &mut self, request: &Value, query: &Query, vector: Option<Vec<f32>>, exclude: Option<i64>,
     ) -> Result<Value> {
         let started = Instant::now();
         let negative =
             if query.negative.is_empty() { None } else { Some(self.embed_query(&query.negative.join(" "))?) };
-        let hits =
-            self.searcher.search(query, vector.as_deref(), negative.as_deref(), exclude, &Self::settings(request))?;
+        let mut settings = Self::settings(request);
+        if let Some(folders) = request["scope_folders"].as_array() {
+            settings.scope = Some(self.files_under(folders.iter().filter_map(Value::as_str))?);
+        }
+        let hits = self.searcher.search(query, vector.as_deref(), negative.as_deref(), exclude, &settings)?;
         Ok(json!({
             "hits": hits,
             "ms": started.elapsed().as_secs_f64() * 1000.0,
@@ -315,7 +334,12 @@ impl Session {
                     query.text = rest;
                     query.people.extend(people);
                 }
-                let vector = if query.text.trim().is_empty() { None } else { Some(self.embed_query(&query.text)?) };
+                let words_only = request["words_only"].as_bool().unwrap_or(false);
+                let vector = if query.text.trim().is_empty() || words_only {
+                    None
+                } else {
+                    Some(self.embed_query(&query.text)?)
+                };
                 let embed_ms = started.elapsed().as_secs_f64() * 1000.0;
                 let mut result = self.hits(request, &query, vector, None)?;
                 result["embed_ms"] = json!(embed_ms);

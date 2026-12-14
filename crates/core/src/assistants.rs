@@ -9,7 +9,7 @@
 
 use anyhow::{bail, Context, Result};
 use rusqlite::{params, Connection};
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 
 pub const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS assistant_log(
@@ -80,23 +80,121 @@ pub fn usable(assistant: &Assistant, now: u64) -> bool {
     assistant.enabled && now < assistant.expires
 }
 
-/// A folder may be given only if it is a real folder and not a place that would be "everything": a drive, a share's root,
-/// the person's whole profile, or the system's folder.
+/// What no folder given to an assistant may be, or contain. Made from the machine's own places, so that a person's
+/// ordinary folders (Documents with umlauts and spaces, a OneDrive folder, a second drive) stay possible.
+#[derive(Clone, Debug, Default)]
+pub struct Guard {
+    /// The person's profile: no folder may be it or hold it.
+    pub profile: Vec<String>,
+    /// Folders that are closed with everything below them: Windows, the program folders, ProgramData, AppData.
+    pub closed: Vec<String>,
+    /// Effodio's own home: closed, and so is everything above it.
+    pub own: Vec<String>,
+}
+
+/// Folder names that hold secrets, wherever they stand.
+const SECRET_NAMES: &[&str] = &[
+    ".ssh",
+    ".gnupg",
+    ".gpg",
+    ".aws",
+    ".kube",
+    ".azure",
+    ".gcloud",
+    ".password-store",
+    "1password",
+    "bitwarden",
+    "keepass",
+    "keepassxc",
+    "lastpass",
+    "dashlane",
+    "nordpass",
+    "enpass",
+];
+
+pub const TOO_WIDE: &str = "that folder is too wide to give to an assistant; choose the folder for one subject";
+pub const A_SHARE: &str = "a folder on another computer (a network share) cannot be given to an assistant; copy what it may read into a folder on this computer";
+pub const A_SECRET: &str =
+    "that folder holds secrets (keys, passwords or this program's own data) and cannot be given to an assistant";
+
+fn parts(text: &str) -> Vec<String> {
+    text.split(['\\', '/']).filter(|p| !p.is_empty()).map(|p| p.to_lowercase()).collect()
+}
+
+fn holds(outer: &[String], inner: &[String]) -> bool {
+    inner.len() >= outer.len() && inner[..outer.len()] == *outer
+}
+
+fn real_text(path: &Path) -> String {
+    plain(&std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf()))
+}
+
+impl Guard {
+    /// From the environment now: USERPROFILE, SystemRoot, the program folders, ProgramData, AppData, Effodio's home.
+    pub fn current() -> Guard {
+        let var = |name: &str| std::env::var_os(name).map(std::path::PathBuf::from);
+        let mut guard = Guard::default();
+        if let Some(profile) = var("USERPROFILE") {
+            guard.profile.push(real_text(&profile));
+            guard.closed.push(real_text(&profile.join("AppData")));
+        }
+        for name in [
+            "SystemRoot",
+            "windir",
+            "ProgramFiles",
+            "ProgramFiles(x86)",
+            "ProgramW6432",
+            "ProgramData",
+            "APPDATA",
+            "LOCALAPPDATA",
+        ] {
+            if let Some(path) = var(name) {
+                guard.closed.push(real_text(&path));
+            }
+        }
+        guard.own.push(real_text(&crate::config::home()));
+        guard
+    }
+
+    /// Why `real` (a real path) may not be given, or `None`.
+    pub fn refusal(&self, real: &Path) -> Option<&'static str> {
+        let text = plain(real);
+        let low = text.to_lowercase();
+        if low.starts_with("\\\\unc\\") || low.starts_with("\\\\") {
+            return Some(A_SHARE);
+        }
+        let names = parts(&text);
+        // A drive, or when nothing is known about the person's profile: nothing is certain, so nothing is given.
+        if names.len() <= 1 || self.profile.is_empty() {
+            return Some(TOO_WIDE);
+        }
+        if self.profile.iter().any(|p| holds(&names, &parts(p))) || self.closed.iter().any(|c| holds(&parts(c), &names))
+        {
+            return Some(TOO_WIDE);
+        }
+        if self.own.iter().any(|h| holds(&names, &parts(h)) || holds(&parts(h), &names))
+            || names.iter().any(|n| SECRET_NAMES.contains(&n.as_str()))
+        {
+            return Some(A_SECRET);
+        }
+        None
+    }
+}
+
+/// A folder may be given only if it is a real folder on this computer and not a place that would be "everything" or that
+/// holds secrets: a drive, a share, the person's whole profile or anything above it, Windows, the program folders,
+/// ProgramData, AppData, Effodio's own home, key and password folders.
 pub fn grantable(folder: &Path) -> Result<PathBuf> {
+    grantable_with(folder, &Guard::current())
+}
+
+pub fn grantable_with(folder: &Path, guard: &Guard) -> Result<PathBuf> {
     let real = std::fs::canonicalize(folder).with_context(|| format!("{} is not a folder", folder.display()))?;
     if !real.is_dir() {
         bail!("{} is not a folder", folder.display());
     }
-    let depth = real.components().filter(|c| matches!(c, Component::Normal(_))).count();
-    let low = plain(&real).to_lowercase();
-    let profile =
-        std::env::var("USERPROFILE").ok().map(|p| plain(&std::fs::canonicalize(p).unwrap_or_default()).to_lowercase());
-    if depth == 0
-        || low.starts_with("\\\\unc\\") && depth <= 2
-        || profile.as_deref() == Some(low.as_str())
-        || low.starts_with("c:\\windows")
-    {
-        bail!("that folder is too wide to give to an assistant; choose the folder for one subject");
+    if let Some(why) = guard.refusal(&real) {
+        bail!("{why}");
     }
     Ok(real)
 }
@@ -207,6 +305,12 @@ pub struct Denied;
 /// (or folder) that lies inside one of the folders. Every refusal is the same `Denied`: nothing tells a missing file from
 /// one outside the grant.
 pub fn judge(requested: &str, assistant: &Assistant, want_folder: bool) -> std::result::Result<PathBuf, Denied> {
+    judge_with(requested, assistant, want_folder, &Guard::current())
+}
+
+pub fn judge_with(
+    requested: &str, assistant: &Assistant, want_folder: bool, guard: &Guard,
+) -> std::result::Result<PathBuf, Denied> {
     let path = ordinary(requested).ok_or(Denied)?;
     let real = std::fs::canonicalize(&path).map_err(|_| Denied)?;
     let meta = std::fs::metadata(&real).map_err(|_| Denied)?;
@@ -217,16 +321,70 @@ pub fn judge(requested: &str, assistant: &Assistant, want_folder: bool) -> std::
     if !want_folder && links(&real) != Some(1) {
         return Err(Denied);
     }
-    let inside = assistant.folders.iter().any(|folder| {
-        // The grant must still be the folder it was when it was given: a folder swapped for a junction gives nothing.
-        let Ok(now) = std::fs::canonicalize(folder) else { return false };
-        plain(&now) == *folder && under(&real, &now)
-    });
-    if inside {
+    if inside(&real, assistant, guard) {
         Ok(real)
     } else {
         Err(Denied)
     }
+}
+
+/// Whether `real` lies in a folder of the assistant that is still the folder it was when it was given and may still be
+/// given (judged again now, not only when it was added).
+fn inside(real: &Path, assistant: &Assistant, guard: &Guard) -> bool {
+    assistant.folders.iter().any(|folder| {
+        let Ok(now) = std::fs::canonicalize(folder) else { return false };
+        plain(&now) == *folder && guard.refusal(&now).is_none() && under(real, &now)
+    })
+}
+
+/// A file opened once for reading, in a way that lets nobody rename, delete or replace it, or the folders above it, while it
+/// is held. `real` and the link count come from the open handle itself, so there is no moment between judging and reading
+/// in which a folder can be swapped for a junction.
+pub struct Held {
+    pub real: PathBuf,
+    _file: std::fs::File,
+}
+
+#[cfg(windows)]
+pub fn hold(requested: &str, assistant: &Assistant, guard: &Guard) -> std::result::Result<Held, Denied> {
+    use std::os::windows::fs::OpenOptionsExt;
+    use std::os::windows::io::AsRawHandle;
+    use windows::Win32::Foundation::HANDLE;
+    use windows::Win32::Storage::FileSystem::{
+        GetFileInformationByHandle, GetFinalPathNameByHandleW, BY_HANDLE_FILE_INFORMATION, FILE_NAME_NORMALIZED,
+    };
+    let path = ordinary(requested).ok_or(Denied)?;
+    // Share mode 1 is "others may read": nobody may write, rename or delete while it is open.
+    let file = std::fs::OpenOptions::new().read(true).share_mode(1).open(&path).map_err(|_| Denied)?;
+    if !file.metadata().map_err(|_| Denied)?.is_file() {
+        return Err(Denied);
+    }
+    let handle = HANDLE(file.as_raw_handle());
+    let mut info = BY_HANDLE_FILE_INFORMATION::default();
+    // SAFETY: the handle is open for the whole call and `info` is a local the call fills.
+    unsafe { GetFileInformationByHandle(handle, &mut info).map_err(|_| Denied)? };
+    if info.nNumberOfLinks != 1 {
+        return Err(Denied);
+    }
+    let mut buffer = vec![0u16; 4096];
+    // SAFETY: the handle is open and the buffer is a local slice the call fills.
+    let length = unsafe { GetFinalPathNameByHandleW(handle, &mut buffer, FILE_NAME_NORMALIZED) } as usize;
+    if length == 0 || length >= buffer.len() {
+        return Err(Denied);
+    }
+    let real = PathBuf::from(String::from_utf16(&buffer[..length]).map_err(|_| Denied)?);
+    if inside(&real, assistant, guard) {
+        Ok(Held { real, _file: file })
+    } else {
+        Err(Denied)
+    }
+}
+
+#[cfg(not(windows))]
+pub fn hold(requested: &str, assistant: &Assistant, guard: &Guard) -> std::result::Result<Held, Denied> {
+    let real = judge_with(requested, assistant, false, guard)?;
+    let file = std::fs::File::open(&real).map_err(|_| Denied)?;
+    Ok(Held { real, _file: file })
 }
 
 /// Whether `real` is `folder` or lies below it, by whole names (so `C:\a` does not hold `C:\ab`).
@@ -296,12 +454,16 @@ pub struct Entry {
     pub note: String,
 }
 
+/// The most lines the log keeps; the oldest go first, so the newest 20,000 stay (never fewer than 10,000).
+pub const LOG_KEEP: i64 = 20_000;
+
 pub fn log(db: &Connection, assistant: &str, tool: &str, asked: &str, files: &[String], note: &str) -> Result<()> {
     let at = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.0);
     db.execute(
         "INSERT INTO assistant_log(at, assistant, tool, asked, files, note) VALUES(?, ?, ?, ?, ?, ?)",
         params![at, assistant, tool, asked.chars().take(300).collect::<String>(), serde_json::to_string(files)?, note],
     )?;
+    db.execute("DELETE FROM assistant_log WHERE id <= (SELECT MAX(id) FROM assistant_log) - ?", [LOG_KEEP])?;
     Ok(())
 }
 

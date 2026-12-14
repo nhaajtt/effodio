@@ -99,6 +99,10 @@ pub struct Settings {
     /// A segment this close to the best one's similarity matches too, without clearing the gate: with few files
     /// the scale is rough, and the runner-up of two near-equal answers shouldn't vanish.
     pub near: f64,
+    /// Only these files are looked at, and everything that depends on the rest of the index (the scale of meaning, which
+    /// words are common, the order of the words) is worked out from them alone: the answer is the same whatever else the
+    /// index holds. For a reader who may see only some files.
+    pub scope: Option<HashSet<i64>>,
 }
 
 impl Default for Settings {
@@ -111,6 +115,7 @@ impl Default for Settings {
             negative_weight: 0.6,
             floor: 0.62,
             near: 0.025,
+            scope: None,
         }
     }
 }
@@ -483,9 +488,10 @@ impl Searcher {
             .collect()
     }
 
-    fn allowed(&self, file: i64, query: &Query) -> bool {
+    fn allowed(&self, file: i64, query: &Query, scope: Option<&HashSet<i64>>) -> bool {
         let Some(meta) = self.files.get(&file) else { return false };
-        (query.kinds.is_empty() || query.kinds.contains(&meta.kind))
+        scope.is_none_or(|scope| scope.contains(&file))
+            && (query.kinds.is_empty() || query.kinds.contains(&meta.kind))
             && query.folders.iter().all(|folder| in_folder(&meta.path, folder))
             && (query.extensions.is_empty() || query.extensions.contains(&meta.extension))
             && query.after.is_none_or(|after| meta.modified >= after)
@@ -523,8 +529,25 @@ impl Searcher {
         counted >= limit
     }
 
-    fn is_indexed(&self, pattern: &str) -> bool {
-        self.store.db.query_row("SELECT 1 FROM fts WHERE fts MATCH ? LIMIT 1", [pattern], |_| Ok(())).is_ok()
+    fn is_indexed(&self, pattern: &str, scoped: bool) -> bool {
+        let sql = if scoped {
+            "SELECT 1 FROM fts JOIN segments s ON s.id = fts.rowid WHERE fts MATCH ? AND s.file IN (SELECT id FROM temp.scope) LIMIT 1"
+        } else {
+            "SELECT 1 FROM fts WHERE fts MATCH ? LIMIT 1"
+        };
+        self.store.db.query_row(sql, [pattern], |_| Ok(())).is_ok()
+    }
+
+    /// Puts the files of a scope where the keyword queries can join them.
+    fn set_scope(&self, scope: &HashSet<i64>) -> Result<()> {
+        self.store
+            .db
+            .execute_batch("CREATE TEMP TABLE IF NOT EXISTS scope(id INTEGER PRIMARY KEY); DELETE FROM temp.scope;")?;
+        let mut add = self.store.db.prepare("INSERT OR IGNORE INTO temp.scope(id) VALUES(?)")?;
+        for file in scope {
+            add.execute([file])?;
+        }
+        Ok(())
     }
 
     /// The stored vector of a segment, for "more like this".
@@ -558,6 +581,10 @@ impl Searcher {
         if vector.is_some() && !self.loaded {
             self.reload()?;
         }
+        let scope = settings.scope.as_ref();
+        if let Some(scope) = scope {
+            self.set_scope(scope)?;
+        }
         // Meaning: every vector on this query's scale, each file's best segment kept.
         let mut best: HashMap<i64, (f64, f64, usize)> = HashMap::new();
         if let Some(vector) = vector.filter(|v| v.len() == DIMENSION && !self.row_file.is_empty()) {
@@ -568,10 +595,26 @@ impl Searcher {
                     *score -= settings.negative_weight * away.max(0.0);
                 }
             }
-            let z = meaning(&scores, &self.row_modality, &self.row_sets_scale);
-            for row in 0..scores.len() {
+            // With a scope the scale is made from the rows of its files only.
+            let rows: Vec<usize> = (0..scores.len())
+                .filter(|&row| scope.is_none_or(|scope| scope.contains(&self.row_file[row])))
+                .collect();
+            let z = if scope.is_some() {
+                let part: Vec<f32> = rows.iter().map(|&row| scores[row]).collect();
+                let modality: Vec<Modality> = rows.iter().map(|&row| self.row_modality[row]).collect();
+                let sets: Vec<bool> = rows.iter().map(|&row| self.row_sets_scale[row]).collect();
+                let part = meaning(&part, &modality, &sets);
+                let mut whole = vec![0f64; scores.len()];
+                for (row, value) in rows.iter().zip(part) {
+                    whole[*row] = value;
+                }
+                whole
+            } else {
+                meaning(&scores, &self.row_modality, &self.row_sets_scale)
+            };
+            for row in rows {
                 let file = self.row_file[row];
-                if Some(file) == exclude_file || !self.allowed(file, query) {
+                if Some(file) == exclude_file || !self.allowed(file, query, scope) {
                     continue;
                 }
                 if best.get(&file).is_none_or(|&(known, _, _)| z[row] > known) {
@@ -593,7 +636,10 @@ impl Searcher {
         // A word that's in no file as typed matches as the start of longer words ("grok" finds "Grok4"); one that is
         // stays whole, so "cat" doesn't bring in "category".
         for (index, term) in terms.iter().enumerate() {
-            if term.chars().count() >= 3 && !patterns[index].ends_with('*') && !self.is_indexed(&patterns[index]) {
+            if term.chars().count() >= 3
+                && !patterns[index].ends_with('*')
+                && !self.is_indexed(&patterns[index], scope.is_some())
+            {
                 // The index keeps stems ("renovation" as "renov"), so a word cut short while typing ("renovat")
                 // is the start of none: a few letters fewer may be.
                 // A code or a number is never cut: "55102" must not find "55120394".
@@ -602,13 +648,14 @@ impl Searcher {
                 let shorter = (0..=cuts)
                     .filter(|cut| letters.len() - cut.min(&letters.len()) >= 3)
                     .map(|cut| format!("\"{}\"*", letters[..letters.len() - cut].iter().collect::<String>()))
-                    .find(|pattern| self.is_indexed(pattern));
+                    .find(|pattern| self.is_indexed(pattern, scope.is_some()));
                 patterns[index] = shorter.unwrap_or_else(|| format!("\"{term}\"*"));
             }
         }
         // Words in nearly every segment rank nothing. Left out when a rarer word is in the query; a query of only such
         // words reads a bounded set instead, newest first.
-        let common: Vec<bool> = patterns.clone().iter().map(|pattern| self.is_common(pattern)).collect();
+        let common: Vec<bool> =
+            patterns.clone().iter().map(|pattern| scope.is_none() && self.is_common(pattern)).collect();
         let only_common = !patterns.is_empty() && common.iter().all(|&is| is);
         if !only_common {
             let mut at = 0;
@@ -625,10 +672,12 @@ impl Searcher {
         let mut words: HashMap<i64, WordMatch> = HashMap::new();
         let mut coverage: HashMap<i64, f64> = HashMap::new();
         if !patterns.is_empty() {
-            let order = if only_common { "fts.rowid DESC" } else { "bm25(fts, 3.0, 1.0)" };
+            // The weight of a word (bm25) comes from the whole index: with a scope the newest segments go first instead.
+            let order = if only_common || scope.is_some() { "fts.rowid DESC" } else { "bm25(fts, 3.0, 1.0)" };
             let mut select = self.store.db.prepare(&format!(
                 "SELECT s.file, s.id, fts.original, s.kind FROM fts JOIN segments s ON s.id = fts.rowid
-                 WHERE fts MATCH ? ORDER BY {order} LIMIT {}",
+                 WHERE fts MATCH ? {} ORDER BY {order} LIMIT {}",
+                if scope.is_some() { "AND s.file IN (SELECT id FROM temp.scope)" } else { "" },
                 if only_common { COMMON_ONLY_ROWS } else { 2000 }
             ))?;
             let mut rows = select.query([patterns.join(" OR ")])?;
@@ -637,7 +686,7 @@ impl Searcher {
                 if words.len() >= 200
                     || words.contains_key(&file)
                     || Some(file) == exclude_file
-                    || !self.allowed(file, query)
+                    || !self.allowed(file, query, scope)
                 {
                     continue;
                 }
@@ -719,14 +768,15 @@ impl Searcher {
         candidates.extend(coverage.iter().filter(|(_, &share)| share >= 0.5).map(|(&file, _)| file));
         if let Some(required) = &required {
             // An exact phrase is enough to qualify, and nothing without it does.
-            candidates
-                .extend(required.iter().filter(|file| self.allowed(**file, query) && Some(**file) != exclude_file));
+            candidates.extend(
+                required.iter().filter(|file| self.allowed(**file, query, scope) && Some(**file) != exclude_file),
+            );
             candidates.retain(|file| required.contains(file));
         }
         candidates.retain(|file| !banned.contains(file));
         // Filters alone ("kind:video in:Trip"): the newest files that pass them.
         if query.is_empty() && vector.is_none() && query.has_filters() {
-            candidates = self.files.keys().copied().filter(|&file| self.allowed(file, query)).collect();
+            candidates = self.files.keys().copied().filter(|&file| self.allowed(file, query, scope)).collect();
         }
         let mut scored: Vec<(i64, f64)> = candidates
             .into_iter()
