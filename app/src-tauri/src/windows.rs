@@ -30,6 +30,9 @@ pub(crate) fn build_panel(app: &AppHandle) -> tauri::Result<WebviewWindow> {
         .always_on_top(true)
         .skip_taskbar(true)
         .visible(false)
+        // The window keeps nothing on the disk: no cache of the pictures it showed, no stored data. What Effodio keeps
+        // is in its own folder, locked.
+        .incognito(true)
         .background_color(ground(app))
         .build()
 }
@@ -42,6 +45,9 @@ pub(crate) fn build_main(app: &AppHandle) -> tauri::Result<WebviewWindow> {
         .decorations(false)
         .shadow(true)
         .visible(false)
+        // The window keeps nothing on the disk: no cache of the pictures it showed, no stored data. What Effodio keeps
+        // is in its own folder, locked.
+        .incognito(true)
         .background_color(ground(app))
         .build()
 }

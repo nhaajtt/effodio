@@ -61,6 +61,9 @@ pub(crate) fn on_index_event(app: &AppHandle, event: &Value) {
 
 /// Starts a run unless one is under way: a full pass over the chosen folders, or just `paths` the watcher saw.
 pub(crate) fn start_index(app: &AppHandle, paths: Option<Vec<PathBuf>>) {
+    if crate::vault::locked() {
+        return;
+    }
     let shared = state(app);
     let settings = Config::load();
     let waiting_for = if !model_ready() {

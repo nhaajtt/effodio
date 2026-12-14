@@ -148,6 +148,26 @@ export const pageImage = (path: string, page: number, side = 1400) =>
 export const frameImage = (path: string, second: number, side = 640) =>
   ask<{ path: string }>({ op: "frame", path, second, side });
 
+export interface VaultState {
+  state: "open" | "lost" | "retry";
+  message: string;
+  hello_supported: boolean;
+  hello_on: boolean;
+}
+export const vaultState = () => invoke<VaultState>("vault_state");
+export const vaultRetry = () => invoke<VaultState>("vault_retry");
+export const vaultStartOver = () => invoke<void>("vault_start_over");
+export const helloSet = (on: boolean) => invoke<void>("hello_set", { on });
+export interface KeepResult {
+  people: number;
+  collections: number;
+  faces: number;
+  faces_waiting: number;
+  settings: Config;
+}
+export const keepExport = (passphrase: string) => invoke<{ people: number; faces: number; collections: number } | null>("keep_export", { passphrase });
+export const keepImport = (passphrase: string) => invoke<KeepResult | null>("keep_import", { passphrase });
+
 export const getConfig = () => invoke<Config>("get_config");
 export const setConfig = (settings: Config) => invoke<Config>("set_config", { settings });
 export const status = () => invoke<Status>("status");

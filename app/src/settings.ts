@@ -77,6 +77,58 @@ export async function mountSettings(container: HTMLElement): Promise<void> {
     if (redraw) draw();
   };
 
+  const vault = await api.vaultState();
+
+  /** Privacy: what the lock covers, Windows Hello, and the export of what can't be made again. */
+  const privacyParts = (): HTMLElement[] => {
+    const phrase = h("input", { type: "password", autocomplete: "off", "aria-label": t("settings.keep.passphrase"), placeholder: t("settings.keep.passphrase") });
+    const result = h("p", { role: "status" });
+    const run = (task: (passphrase: string) => Promise<string | null>) => async () => {
+      if (phrase.value.length < 8) {
+        result.textContent = t("settings.keep.need");
+        return;
+      }
+      try {
+        result.textContent = (await task(phrase.value)) ?? "";
+      } catch (error) {
+        result.textContent = String(error);
+      }
+    };
+    const save = h("button", { type: "button", onclick: run(async (passphrase) => {
+      const made = await api.keepExport(passphrase);
+      return made ? t("settings.keep.saved", { people: made.people, collections: made.collections, faces: made.faces }) : null;
+    }) }, t("settings.keep.export"));
+    const restore = h("button", { type: "button", onclick: run(async (passphrase) => {
+      const back = await api.keepImport(passphrase);
+      if (!back) return null;
+      // The door's token belongs to this computer: the one it has now stays.
+      const incoming = { ...back.settings, door: { ...back.settings.door, token: settings.door.token, token_made: settings.door.token_made } };
+      settings = await api.setConfig(incoming);
+      applyAppearance(settings.theme);
+      return t("settings.keep.restored", {
+        people: back.people,
+        collections: back.collections,
+        faces: back.faces,
+        waiting: back.faces_waiting ? t("settings.keep.waiting", { n: back.faces_waiting }) : "",
+      });
+    }) }, t("settings.keep.import"));
+    const lock = vault.hello_supported
+      ? (() => {
+          const control = toggle(vault.hello_on, async (on) => {
+            try {
+              await api.helloSet(on);
+              vault.hello_on = on;
+            } catch (error) {
+              control.setAttribute("aria-checked", String(!on));
+              report(error);
+            }
+          }, t("settings.hello"));
+          return field(t("settings.hello"), control, t("settings.hello.body"));
+        })()
+      : h("p", t("settings.hello.missing"));
+    return [h("p", t("settings.privacy.body")), lock, h("h3", t("settings.keep")), h("p", t("settings.keep.body")), phrase, h("div", save, restore), result];
+  };
+
   const draw = () => {
     // Folders
     const folders = h("div.folder-list");
@@ -225,6 +277,10 @@ export async function mountSettings(container: HTMLElement): Promise<void> {
           ),
           field(t("settings.feedback"), h("button.button", { type: "button", onclick: () => void api.appVersion().then((version) => api.openSite(`?v=${version}#feedback`)) }, t("settings.feedbackGo"))),
         ],
+      ],
+      [
+        t("settings.privacy"),
+        privacyParts(),
       ],
       [
         t("settings.door"),

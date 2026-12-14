@@ -27,6 +27,13 @@ pub fn helper_path() -> Result<PathBuf> {
 fn command(arguments: &[&str]) -> Result<Command> {
     let mut command = Command::new(helper_path()?);
     command.args(arguments);
+    // With Windows Hello on, the person was asked once, here; the helper is handed the key rather than ask again.
+    if effodio_core::vault::hello_on(&effodio_core::vault::key_file()) {
+        if let Some(key) = effodio_core::vault::current() {
+            let (name, value) = key.handoff();
+            command.env(name, value);
+        }
+    }
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;

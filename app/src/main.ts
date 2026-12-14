@@ -2,6 +2,7 @@
 
 import * as api from "./api";
 import { setLanguage } from "./i18n";
+import { mountLocked } from "./locked";
 import { mountPanel } from "./panel";
 import { applyAppearance } from "./ui";
 import { mountWindow } from "./window";
@@ -23,6 +24,11 @@ async function start(): Promise<void> {
   window.addEventListener("contextmenu", (event) => {
     if (!(event.target instanceof HTMLInputElement || event.target instanceof HTMLTextAreaElement)) event.preventDefault();
   });
+  const vault = await api.vaultState();
+  if (vault.state !== "open") {
+    mountLocked(root, vault);
+    return;
+  }
   if (location.hash === "#panel") document.documentElement.dataset.face = "panel";
   if (location.hash === "#panel") await mountPanel(root);
   else await mountWindow(root);

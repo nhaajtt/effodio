@@ -9,6 +9,7 @@ mod helpers;
 mod indexing;
 mod native;
 mod paths;
+mod vault;
 mod windows;
 
 use commands::*;
@@ -174,6 +175,7 @@ fn main() {
     let wanted = search_argument(&std::env::args().collect::<Vec<_>>());
     let hidden = std::env::args().any(|argument| argument == "--hidden");
     let job = Arc::new(Job::new());
+    vault::open_at_start();
     tauri::Builder::default()
         .register_uri_scheme_protocol(cache_protocol::SCHEME, |_, request| cache_protocol::serve(request))
         .plugin(tauri_plugin_single_instance::init(|app, arguments, _| {
@@ -223,6 +225,12 @@ fn main() {
             commands::get_config,
             commands::set_config,
             commands::status,
+            vault::vault_state,
+            vault::vault_retry,
+            vault::vault_start_over,
+            vault::hello_set,
+            vault::keep_export,
+            vault::keep_import,
             commands::index_state,
             commands::index_now,
             commands::index_retry,
@@ -253,7 +261,10 @@ fn main() {
             // A shortcut that's taken mustn't stop the app from starting: the tray icon opens the panel too.
             let _ = apply(&handle, &settings, None);
             watch_loop(handle.clone());
-            if !settings.setup_done {
+            if vault::locked() {
+                // Nothing can run until the key is dealt with, so the window opens whatever the start was.
+                show_main(&handle, None, None);
+            } else if !settings.setup_done {
                 show_main(&handle, Some("setup"), None);
             } else {
                 if !hidden {
