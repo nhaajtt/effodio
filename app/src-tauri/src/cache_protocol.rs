@@ -32,6 +32,8 @@ pub fn serve(request: Request<Vec<u8>>) -> Response<Vec<u8>> {
             .status(StatusCode::OK)
             .header(header::CONTENT_TYPE, kind)
             .header(header::CACHE_CONTROL, "no-store")
+            // The page is served from another origin than this scheme; only this app's own window can reach it.
+            .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")
             .body(bytes)
             .unwrap_or_else(|_| plain(StatusCode::INTERNAL_SERVER_ERROR)),
         Err(_) => plain(StatusCode::NOT_FOUND),

@@ -288,3 +288,25 @@ fn ending_the_program_at_random_moments_never_loses_the_index() {
         "the program finished before it was ended too often ({ended_midway}); index of {size} bytes"
     );
 }
+
+#[test]
+fn programs_that_start_together_lock_the_index_once_and_all_open_it() {
+    let folder = tempfile::tempdir().unwrap();
+    let file = folder.path().join("index.db");
+    plain_index(&file, 300);
+    let threads: Vec<_> = (0..6)
+        .map(|_| {
+            let file = file.clone();
+            std::thread::spawn(move || {
+                let store = Store::open_with(&file, Some(&key())).unwrap();
+                store.counts().unwrap().files
+            })
+        })
+        .collect();
+    for thread in threads {
+        assert_eq!(thread.join().unwrap(), 300);
+    }
+    drop(Store::open_with(&file, Some(&key())).unwrap());
+    assert_eq!(names(folder.path()), ["index.db"]);
+    assert_eq!(leaks(folder.path()), Vec::<PathBuf>::new());
+}

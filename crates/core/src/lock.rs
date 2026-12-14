@@ -219,7 +219,85 @@ fn stop(hooks: &Hooks, step: Step) -> Result<()> {
     Ok(())
 }
 
+/// Whether anything is left to do: a plain index, a half-done change, or a plain copy in `Backups`.
+fn needs_work(file: &Path) -> bool {
+    if beside(file, ".plain").exists() || beside(file, ".locking").exists() || (file.exists() && is_plain(file)) {
+        return true;
+    }
+    let Ok(entries) = std::fs::read_dir(crate::guard::backups_folder(file)) else { return false };
+    entries.flatten().any(|entry| {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        name.ends_with(".locking") || (name.ends_with(".db") && is_plain(&entry.path()))
+    })
+}
+
+/// Held while one program locks the index: the window and its helpers start together and each opens the index, but only
+/// one may do the change. The file names the program that holds it; one left by a program that was ended is taken over.
+struct Hold(PathBuf);
+
+impl Drop for Hold {
+    fn drop(&mut self) {
+        std::fs::remove_file(&self.0).ok();
+    }
+}
+
+#[cfg(windows)]
+fn alive(pid: u32) -> bool {
+    use windows::Win32::Foundation::CloseHandle;
+    use windows::Win32::System::Threading::{GetExitCodeProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
+    // SAFETY: a handle is opened, asked once, and closed.
+    unsafe {
+        let Ok(handle) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else { return false };
+        let mut code = 0u32;
+        let running = GetExitCodeProcess(handle, &mut code).is_ok() && code == 259;
+        let _ = CloseHandle(handle);
+        running
+    }
+}
+
+#[cfg(not(windows))]
+fn alive(_pid: u32) -> bool {
+    true
+}
+
+fn hold(file: &Path) -> Result<Hold> {
+    let path = beside(file, ".upgrading");
+    let started = std::time::Instant::now();
+    loop {
+        match std::fs::OpenOptions::new().write(true).create_new(true).open(&path) {
+            Ok(mut open) => {
+                let _ = write!(open, "{}", std::process::id());
+                return Ok(Hold(path));
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+                let owner: Option<u32> = std::fs::read_to_string(&path).ok().and_then(|text| text.trim().parse().ok());
+                let young = std::fs::metadata(&path)
+                    .and_then(|m| m.modified())
+                    .map(|t| t.elapsed().unwrap_or_default() < Duration::from_secs(5))
+                    .unwrap_or(true);
+                let gone = match owner {
+                    Some(pid) => pid != std::process::id() && !alive(pid),
+                    None => !young,
+                };
+                if gone {
+                    std::fs::remove_file(&path).ok();
+                    continue;
+                }
+                if started.elapsed() > Duration::from_secs(1800) {
+                    bail!("another part of Effodio has been locking the index for over half an hour");
+                }
+                std::thread::sleep(Duration::from_millis(150));
+            }
+            Err(error) => return Err(error.into()),
+        }
+    }
+}
+
 pub fn upgrade_with(file: &Path, key: &Key, hooks: &Hooks) -> Result<()> {
+    if !needs_work(file) {
+        return Ok(());
+    }
+    let _hold = hold(file)?;
     recover(file, key)?;
     lock_copies(file, key, hooks)?;
     if !file.exists() || !is_plain(file) {

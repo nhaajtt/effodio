@@ -179,7 +179,17 @@ impl Config {
     /// The settings, or the defaults if they can't be read, so the app still starts. A damaged file is kept beside
     /// it (`config.json.unreadable`) before anything can save over it.
     pub fn load_from(file: &Path) -> Config {
-        Config::read_from(file).unwrap_or_else(|_| {
+        // Another part of Effodio may be sealing or saving the file at this very moment, and Windows then refuses the
+        // read for a few milliseconds: a file is damaged only if it stays unreadable.
+        let mut read = Config::read_from(file);
+        for _ in 0..10 {
+            if read.is_ok() || !file.exists() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            read = Config::read_from(file);
+        }
+        read.unwrap_or_else(|_| {
             let _ = std::fs::copy(file, file.with_extension("json.unreadable"));
             Config::default()
         })

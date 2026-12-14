@@ -153,8 +153,9 @@ pub fn write_atomic(file: &Path, bytes: &[u8]) -> Result<()> {
     if let Some(folder) = file.parent() {
         std::fs::create_dir_all(folder)?;
     }
+    // A name of its own, so two programs writing the same file at once never write into one another's temporary file.
     let mut name = file.file_name().unwrap_or_default().to_os_string();
-    name.push(".tmp");
+    name.push(format!(".{}.tmp", hex(&Key::random()?.bytes()[..6])));
     let temporary = file.with_file_name(name);
     let mut out = std::fs::File::create(&temporary)?;
     out.write_all(bytes)?;
@@ -187,6 +188,39 @@ impl std::fmt::Display for Lost {
 }
 
 impl std::error::Error for Lost {}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+/// Makes the key file if there is none, and returns the key that is in it afterwards. Several programs start together
+/// (the window and its helpers) and each finds no key: exactly one of them puts its key in place, and the others use
+/// that one. A second key over a first would make what the first one locked unreadable.
+fn create_key(file: &Path) -> Result<Key> {
+    let key = Key::random()?;
+    let mut bytes = KEY_MAGIC.to_vec();
+    bytes.extend(protect(key.bytes())?);
+    let mut name = file.file_name().unwrap_or_default().to_os_string();
+    name.push(format!(".{}.new", hex(&Key::random()?.bytes()[..6])));
+    let temporary = file.with_file_name(name);
+    {
+        use std::io::Write;
+        let mut out = std::fs::File::create(&temporary)?;
+        out.write_all(&bytes)?;
+        out.sync_all()?;
+    }
+    // A hard link is made whole or not at all, and fails when the name is taken.
+    let placed = std::fs::hard_link(&temporary, file);
+    std::fs::remove_file(&temporary).ok();
+    match placed {
+        Ok(()) => Ok(key),
+        Err(error) if file.exists() => {
+            let _ = error;
+            read_key(file)?.ok_or_else(|| anyhow!("the key file vanished"))
+        }
+        Err(error) => Err(error).context("can't write the key file"),
+    }
+}
 
 /// The key wrapped in `file`; `None` when there is no such file.
 pub fn read_key(file: &Path) -> Result<Option<Key>> {
@@ -271,9 +305,7 @@ pub fn ensure_in(home: &Path) -> Result<Key> {
             if locked {
                 return Err(Lost::Missing.into());
             }
-            let key = Key::random()?;
-            write_key(&file, &key)?;
-            key
+            create_key(&file)?
         }
     };
     seal_settings(home)?;
@@ -399,6 +431,24 @@ mod tests {
         assert!(!index.exists() && !home.join("Backups").exists() && !home.join("Cache").join("thumbs").exists());
         let second = ensure_in(home).unwrap();
         assert!(second != first);
+    }
+
+    #[test]
+    fn programs_that_start_together_end_up_with_one_key() {
+        let home = tempfile::tempdir().unwrap();
+        let path = home.path().to_path_buf();
+        let keys: Vec<Key> = (0..8)
+            .map(|_| {
+                let path = path.clone();
+                std::thread::spawn(move || ensure_in(&path).unwrap())
+            })
+            .collect::<Vec<_>>()
+            .into_iter()
+            .map(|thread| thread.join().unwrap())
+            .collect();
+        assert!(keys.iter().all(|key| *key == keys[0]), "two different keys were made");
+        assert!(read_key(&home.path().join("key.bin")).unwrap().unwrap() == keys[0]);
+        assert_eq!(std::fs::read_dir(home.path()).unwrap().count(), 1, "stray files were left");
     }
 
     #[test]
