@@ -66,6 +66,15 @@ pub fn gather(db: &Connection, settings: &Config) -> Result<Value> {
 
 /// Writes what was made by hand to `file`, locked by `passphrase`. Returns how many of each.
 pub fn export(db: &Connection, settings: &Config, passphrase: &str, file: &Path) -> Result<Value> {
+    // Only an earlier export (or nothing) is replaced: a file of the person that is something else is never overwritten.
+    if let Ok(mut old) = std::fs::File::open(file) {
+        use std::io::Read;
+        let mut head = [0u8; 8];
+        let read = old.read(&mut head).unwrap_or(0);
+        if read > 0 && !private::is_export(&head[..read]) {
+            bail!("{} is not an Effodio export, so it is not replaced; choose another name", file.display());
+        }
+    }
     let data = gather(db, settings)?;
     let locked = private::lock_with_passphrase(passphrase, &serde_json::to_vec(&data)?)?;
     effodio_core::vault::write_atomic(file, &locked)?;
@@ -202,5 +211,22 @@ mod tests {
         // Twice changes nothing.
         let twice = import(&again.db, "a long passphrase", &file).unwrap();
         assert_eq!((twice["people"].as_i64(), twice["collections"].as_i64()), (Some(0), Some(0)));
+    }
+
+    #[test]
+    fn a_file_that_is_not_an_export_is_never_overwritten() {
+        let folder = tempfile::tempdir().unwrap();
+        let store = Store::open_with(&folder.path().join("a.db"), None).unwrap();
+        crate::faces::prepare(&store.db).unwrap();
+        let settings = Config::default();
+        let theirs = folder.path().join("thesis.docx");
+        std::fs::write(&theirs, b"years of work").unwrap();
+        assert!(export(&store.db, &settings, "a long passphrase", &theirs).is_err());
+        assert_eq!(std::fs::read(&theirs).unwrap(), b"years of work");
+        // An earlier export of ours, and a name not used yet, are fine.
+        let mine = folder.path().join("keep.effodio");
+        export(&store.db, &settings, "a long passphrase", &mine).unwrap();
+        export(&store.db, &settings, "a long passphrase", &mine).unwrap();
+        assert!(private::is_export(&std::fs::read(&mine).unwrap()));
     }
 }

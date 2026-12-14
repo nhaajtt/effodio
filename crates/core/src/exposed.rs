@@ -1259,35 +1259,12 @@ pub fn recycle_finding(
         Standing::Changed => return Ok(Err("changed")),
         Standing::Same => {}
     }
-    bin(Path::new(&path))?;
-    Ok(Ok(path))
-}
-
-/// The Windows Recycle Bin, for one named file.
-#[cfg(windows)]
-pub fn recycle_bin(path: &Path) -> Result<()> {
-    use std::os::windows::ffi::OsStrExt;
-    use windows::core::PCWSTR;
-    use windows::Win32::UI::Shell::{
-        SHFileOperationW, FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FOF_NOERRORUI, FOF_SILENT, FO_DELETE, SHFILEOPSTRUCTW,
-    };
-    let mut from: Vec<u16> = path.as_os_str().encode_wide().collect();
-    from.extend([0, 0]);
-    let mut op = SHFILEOPSTRUCTW {
-        wFunc: FO_DELETE,
-        pFrom: PCWSTR(from.as_ptr()),
-        fFlags: (FOF_ALLOWUNDO.0 | FOF_NOCONFIRMATION.0 | FOF_NOERRORUI.0 | FOF_SILENT.0) as u16,
-        ..Default::default()
-    };
-    // SAFETY: `op` and the buffer it points to live through the call; the buffer ends with two zeros.
-    let code = unsafe { SHFileOperationW(&mut op) };
-    if code != 0 || op.fAnyOperationsAborted.as_bool() {
-        bail!("the file could not be moved to the Recycle Bin (code {code})");
+    match bin(Path::new(&path)) {
+        Ok(()) => Ok(Ok(path)),
+        // The place has no Recycle Bin: nothing was touched, and the person is told so.
+        Err(error) if error.downcast_ref::<crate::recycle::NoRecycleBin>().is_some() => Ok(Err("no_bin")),
+        Err(error) => Err(error),
     }
-    Ok(())
 }
 
-#[cfg(not(windows))]
-pub fn recycle_bin(_path: &Path) -> Result<()> {
-    bail!("the Recycle Bin is only used on Windows")
-}
+pub use crate::recycle::recycle_bin;

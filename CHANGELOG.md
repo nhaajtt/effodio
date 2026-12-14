@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+**A file is never lost for good**
+- "Move to Recycle Bin" (Exposed secrets) could delete a file for good, without asking, on a network drive, a stick, a
+  drive with the Recycle Bin switched off, or when the file did not fit in the bin. Now the file is only touched when
+  Windows says it will be recycled, and it counts as moved only when it is in the bin. Otherwise nothing is touched
+  and the page says: "This drive has no Recycle Bin, so Effodio left the file where it is."
+- Saving the names-and-settings export no longer replaces a file that is not an earlier Effodio export.
+
 **Tidier library**
 - In the tidy-up view, every group of copies and every burst of photos now names the one to keep and says why in plain
   words: larger, sharper, less burnt-out light, fewer compression marks, largest file, or no clear difference. It is

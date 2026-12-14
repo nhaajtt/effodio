@@ -16,6 +16,10 @@ pub fn app_version() -> &'static str {
 /// A request to the search helper: `{"op": "search", "q": "…"}` and the others it knows.
 #[tauri::command(async)]
 pub fn ask(app: AppHandle, request: Value) -> Result<Value, String> {
+    // Writing a file the person names goes only through its own commands, which ask where the file is to be put.
+    if matches!(request["op"].as_str(), Some("keep_export" | "keep_import")) {
+        return Err("that is not asked from here".into());
+    }
     let slow = matches!(
         request["op"].as_str(),
         Some(

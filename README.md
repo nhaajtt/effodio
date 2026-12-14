@@ -230,7 +230,9 @@ learned and nothing leaves the computer. A finding says what a place looks like 
   when you press Show, and hidden again after 30 seconds, or when you leave the page or the window.
 - Nothing is changed by itself. You can show the file in its folder, mark a place "not a problem" (remembered while the
   file stays the same), or move that one file to the Recycle Bin after a question. If the file changed or moved since
-  it was found, nothing is done.
+  it was found, nothing is done. The file only goes to the Recycle Bin if Windows says it will be recycled and the bin
+  then holds it. On a network drive, a stick, a drive with the bin switched off, or when the bin cannot take it,
+  nothing is touched and the page says so; the file stays where it is.
 - It reads the text Effodio already reads (documents, PDF text, text in pictures). Recordings and videos are not looked at.
 - Measured, per kind, on a generated corpus with hard negatives: docs/BENCHMARK.md. Real files are messier than a
   generated corpus; the numbers say how the rules behave, not how many of your own secrets they find.

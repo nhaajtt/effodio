@@ -15,6 +15,7 @@ pub mod near;
 pub mod private;
 pub mod query;
 pub mod readers;
+pub mod recycle;
 pub mod request;
 pub mod rest;
 pub mod rules;

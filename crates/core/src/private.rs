@@ -117,6 +117,11 @@ pub fn lock_with_passphrase(passphrase: &str, bytes: &[u8]) -> Result<Vec<u8>> {
     Ok(out)
 }
 
+/// Whether `bytes` begin like an export made by [`lock_with_passphrase`].
+pub fn is_export(bytes: &[u8]) -> bool {
+    bytes.starts_with(EXPORT_MAGIC)
+}
+
 pub fn unlock_with_passphrase(passphrase: &str, bytes: &[u8]) -> Result<Vec<u8>> {
     let Some(rest) = bytes.strip_prefix(EXPORT_MAGIC.as_slice()) else { bail!("this is not an Effodio export") };
     if rest.len() < SALT + NONCE + 16 {

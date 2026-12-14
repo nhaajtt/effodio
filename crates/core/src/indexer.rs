@@ -1009,6 +1009,18 @@ mod tests {
     }
 
     #[test]
+    fn a_place_without_a_bin_is_refused_and_the_file_stays_in_the_index() {
+        let folder = tempfile::tempdir().unwrap();
+        let (store, id) = with_a_card(folder.path());
+        let bin = |_: &Path| -> Result<()> { Err(crate::recycle::NoRecycleBin.into()) };
+        assert_eq!(crate::exposed::recycle_finding(&store.db, id, &bin).unwrap(), Err("no_bin"));
+        assert!(folder.path().join("files").join("bank.txt").exists());
+        // Any other failure is still a failure, not a refusal.
+        let broken = |_: &Path| -> Result<()> { anyhow::bail!("the disk said no") };
+        assert!(crate::exposed::recycle_finding(&store.db, id, &broken).is_err());
+    }
+
+    #[test]
     fn not_a_problem_is_remembered_while_the_file_is_the_same() {
         let folder = tempfile::tempdir().unwrap();
         let (mut store, id) = with_a_card(folder.path());
