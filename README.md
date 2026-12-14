@@ -86,9 +86,12 @@ keep. Suggestions only: nothing is moved or deleted.
 - **The thread**: from one file, on through the files most like it.
 - **Tidy-up and duplicates**: bursts, exact copies, and pictures that are mostly the same (resized, recompressed,
   lightly edited).
-- **Ask your files**: a question answered from what your files say, with the sources beside it. The language model
-  runs on your computer and is a download you ask for.
-- **Words spoken in recordings and videos**: also a download you ask for; after it, you can search for what was said.
+- **Answers in your own words**: a question gets the sentences of your own files that say it, exactly as written, best
+  first, each opened at its page or second. Nothing is written by a model, so nothing can be invented; when nothing in
+  your files answers well enough, it says so. It uses the search model that is already there: no extra download.
+- **Why this was found**: every result says, in plain words, which of your words it has, whether it is close in meaning,
+  and which filters it passed.
+- **Words spoken in recordings and videos**: a download you ask for; after it, you can search for what was said.
 - **Ctrl+K** in the window: every place and action, found by typing.
 - **A local search door for your own tools**, off unless you open it (see below).
 
@@ -228,8 +231,8 @@ Effodio works on your computer and keeps what it learns there.
   short description of each in the index beside the files, on this computer only, so that a name you give once
   finds that person again. "Forget every face" in People deletes all of it, names included. If you share your
   computer or your index, the people in your photos are in it too: turn it on only where that's fine.
-- **Answers and spoken words run locally.** The language model and the speech model are downloads you ask for;
-  after that, questions, answers and transcripts never leave the machine.
+- **Answers and spoken words run locally.** The answers come from the search model that is already installed; the speech
+  model is a download you ask for. After that, questions, answers and transcripts never leave the machine.
 - **When it does go online.** To download the models and tools (from Effodio's own copy, or Hugging Face and GitHub), and
   once at start to ask effodio.nhaajt.com for the latest version number, which sends nothing about you and can be
   switched off in Settings. The local door for other tools is off by default, listens on this computer only and
@@ -274,7 +277,7 @@ promise otherwise; to be sure, encrypt the whole drive (BitLocker) and clear the
 | `key.bin` | the key | Wrapped by Windows for your account (and for Windows Hello when on) |
 | `config.json` | folders chosen, rules, hotkey, the door's token | Yes, wrapped by Windows for your account |
 | `Cache\thumbs`, `faces`, `pages`, `frames` | pictures cut from your files | Yes, each file ChaCha20-Poly1305 under a key made from the main one; the window gets them through the app, not as files |
-| `Cache\work` | a recording as sound, or the text handed to the answering model, for the few minutes another program needs it | **No**: those programs can only read a plain file. Zeroed and deleted right after, and anything a stop left behind is removed at the next start |
+| `Cache\work` | a recording as sound, for the few minutes another program needs it | **No**: those programs can only read a plain file. Zeroed and deleted right after, and anything a stop left behind is removed at the next start |
 | `Cache\examples` | a picture you dropped to search by | **No**: the search reads it as a file; removed at the next start after 10 minutes |
 | `speed.json` | seconds per picture on your processor and graphics card | No: nothing of yours in it |
 | `Models\*` and `verified.json` | the models and tools, their checksums | No: downloads, nothing of yours in them |

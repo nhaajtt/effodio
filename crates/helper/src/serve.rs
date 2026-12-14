@@ -201,6 +201,65 @@ impl Session {
         }))
     }
 
+    /// Sentences of the files that answer `question`, best first, each with the file and the place it is in. Only ever
+    /// stretches of stored passages; nothing is written. With nothing that is good enough, says so and shows none.
+    fn answers(&mut self, question: &str, search_prompt: bool) -> Result<Value> {
+        let started = Instant::now();
+        let vector = self.embed_query(question)?;
+        let parsed = query::parse(question, now());
+        let hits =
+            self.searcher.search(&parsed, Some(&vector), None, None, &Settings { limit: 12, ..Settings::default() })?;
+        let mut passages: Vec<(usize, String)> = Vec::new();
+        for (index, hit) in hits.iter().enumerate() {
+            if hit.segment < 0 || matches!(hit.segment_kind, effodio_core::kinds::SegmentKind::Name) {
+                continue;
+            }
+            let text = self.searcher.text_of(hit.segment)?.or_else(|| hit.excerpt.clone()).unwrap_or_default();
+            let text = text.replace(['«', '»'], "");
+            if text.trim().chars().count() >= 20 {
+                passages.push((index, text));
+            }
+        }
+        if self.text.is_none() {
+            self.text = Some(open_model(true, Device::Cpu)?);
+        }
+        // The question as the model reads a question; the sentences as it reads documents.
+        let question_vector = if search_prompt {
+            vector.clone()
+        } else {
+            self.text.as_mut().unwrap().embed_text(&effodio_core::indexer::question_prompt(question))?
+        };
+        let model = self.text.as_mut().unwrap();
+        let mut embed = |texts: &[String]| -> Result<Vec<Vec<f32>>> {
+            let prompted: Vec<String> =
+                texts.iter().map(|text| effodio_core::indexer::document_prompt(None, text)).collect();
+            model.embed_texts(&prompted)
+        };
+        let texts: Vec<&str> = passages.iter().map(|(_, text)| text.as_str()).collect();
+        let ranked = effodio_core::answers::rank(question, &question_vector, &texts, &mut embed)?;
+        let enough = ranked.first().is_some_and(effodio_core::answers::is_enough);
+        let mut answers = Vec::new();
+        for candidate in ranked.iter().filter(|_| enough).take(5) {
+            let (hit_index, passage) = &passages[candidate.passage];
+            let all = effodio_core::answers::sentences(passage);
+            let at = all.iter().position(|span| *span == candidate.span).unwrap_or(0);
+            let said = |span: &effodio_core::answers::Span| passage[span.start..span.end].to_string();
+            answers.push(json!({
+                "text": said(&candidate.span),
+                "before": at.checked_sub(1).map(|n| said(&all[n])),
+                "after": all.get(at + 1).map(said),
+                "hit": hits[*hit_index],
+                "cosine": candidate.cosine, "overlap": candidate.overlap, "score": candidate.score,
+            }));
+        }
+        let best = ranked.first().map(
+            |candidate| json!({"score": candidate.score, "cosine": candidate.cosine, "overlap": candidate.overlap}),
+        );
+        Ok(
+            json!({"answers": answers, "nothing": answers.is_empty(), "best": best, "ms": started.elapsed().as_secs_f64() * 1000.0}),
+        )
+    }
+
     fn member(&self, id: i64) -> Result<Option<Value>> {
         Ok(self.searcher.store.file(id)?.map(|row| {
             json!({
@@ -471,16 +530,14 @@ impl Session {
                 }
                 Ok(json!({"albums": out}))
             }
-            // A question answered from the files, by a language model on this computer, with its sources.
-            "ask_files" => {
+            // A question answered in the words of the person's own files: the sentences that say it, as written.
+            "answers" => {
                 self.refresh()?;
                 let question = request["q"].as_str().unwrap_or_default().trim().to_string();
                 if question.is_empty() {
                     bail!("what's the question?");
                 }
-                let vector = self.embed_query(&question)?;
-                let vietnamese = request["language"].as_str() == Some("vi");
-                crate::kits::answer(&mut self.searcher, &question, Some(&vector), vietnamese)
+                self.answers(&question, request["prompt"].as_str() == Some("search"))
             }
             // From one file through the others about the same thing.
             "thread" => {

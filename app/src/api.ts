@@ -23,6 +23,15 @@ export interface Hit {
   size: number;
   info: Record<string, string | number>;
   strong: boolean;
+  /** Why it was found, as facts. Absent for a file that was not searched for. */
+  why?: Why;
+}
+
+export interface Why {
+  words: string[];
+  meaning: boolean;
+  name: boolean;
+  filters: [string, string][];
 }
 
 export interface Filters {

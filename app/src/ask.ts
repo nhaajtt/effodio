@@ -1,12 +1,13 @@
-// Ask your files: a question answered from what the files say, by a language model on this computer, with its
-// sources. Also where the two downloads-on-request are switched on: that model, and the one that listens to recordings.
+// Answers in your own words: a question gets the sentences of the person's own files that say it, exactly as written,
+// each opened at its place. Nothing is composed. Also where the downloads-on-request are switched on: the one that
+// listens to recordings, and FFmpeg.
 
 import * as api from "./api";
 import { heading } from "./albums";
 import { Hit } from "./api";
-import { locale, t } from "./i18n";
-import { openHit, report, tileOf, Wall } from "./results";
-import { escapeHtml, h } from "./ui";
+import { t } from "./i18n";
+import { openHit, report } from "./results";
+import { fileName, h, place, reason } from "./ui";
 import type { Room } from "./window";
 
 interface Kit {
@@ -20,7 +21,7 @@ interface Kit {
 const megabytes = (bytes: number) => Math.round(bytes / 2 ** 20);
 
 /** A card for something that needs a download first. `ready` draws what's there once it has arrived. */
-function kitCard(name: "speech" | "answers" | "media", title: string, body: string, ready: () => HTMLElement | null): HTMLElement {
+function kitCard(name: "speech" | "media", title: string, body: string, ready: () => HTMLElement | null): HTMLElement {
   const slot = h("div.kit-slot");
   const card = h("section.offer", h("h2", title), h("p", body), slot);
   let timer = 0;
@@ -33,8 +34,6 @@ function kitCard(name: "speech" | "answers" | "media", title: string, body: stri
     if (kit.ready) {
       clearInterval(timer);
       timer = 0;
-      // Once the answers kit is there, the line about its download has nothing left to say.
-      if (name === "answers") card.classList.add("ready");
       slot.replaceChildren(ready() ?? "");
     } else if (kit.getting) {
       const share = kit.total ? (kit.done / kit.total) * 100 : 0;
@@ -52,18 +51,30 @@ function kitCard(name: "speech" | "answers" | "media", title: string, body: stri
   return card;
 }
 
-/** The answer's text, with each [n] a button that points at its source. */
-function answerText(text: string, pick: (index: number) => void): HTMLElement {
-  const block = h("div.answer");
-  block.innerHTML = escapeHtml(text)
-    .replace(/\*\*(.+?)\*\*/g, "<b>$1</b>")
-    .replace(/\[(\d+(?:\s*,\s*\d+)*)\]/g, (_, list: string) => list.split(",").map((one) => `<button class="cite" data-source="${one.trim()}">${one.trim()}</button>`).join(""))
-    .replace(/\n/g, "<br>");
-  block.addEventListener("click", (event) => {
-    const source = (event.target as HTMLElement).closest<HTMLElement>(".cite")?.dataset.source;
-    if (source) pick(Number(source) - 1);
-  });
-  return block;
+interface Said {
+  text: string;
+  before: string | null;
+  after: string | null;
+  hit: Hit;
+}
+
+/** One answer: the sentence as written, marked, with the sentences around it, and where it is. */
+function saying(one: Said): HTMLElement {
+  const where = [fileName(one.hit.path), place(one.hit)].filter(Boolean).join(", ");
+  const why = reason(one.hit);
+  const open = h("button.button.primary", { type: "button", onclick: () => void openHit(one.hit).catch(report) }, t("answers.open"));
+  return h(
+    "article.said",
+    h(
+      "p.answer",
+      one.before ? h("span.around", `${one.before} `) : "",
+      h("mark", one.text),
+      one.after ? h("span.around", ` ${one.after}`) : "",
+    ),
+    h("p.took", where),
+    why ? h("p.why", why) : "",
+    open,
+  );
 }
 
 export async function mountAsk({ content }: Room): Promise<void> {
@@ -71,33 +82,23 @@ export async function mountAsk({ content }: Room): Promise<void> {
   content.replaceChildren(h("div.scroll", heading(t("ask.title"), t("ask.body")), body));
 
   const asking = () => {
-    const input = h("input", { type: "text", placeholder: t("ask.placeholder"), spellcheck: false });
+    const input = h("input", { type: "text", placeholder: t("ask.placeholder"), spellcheck: false, "aria-label": t("ask.title") });
     const go = h("button.button.primary", { type: "button" }, t("ask.go"));
-    const out = h("div.ask-out");
+    const out = h("div.ask-out", { role: "status" }, h("p.took", t("ask.hint")));
     const run = async () => {
       const question = input.value.trim();
       if (!question || go.disabled) return;
       go.disabled = true;
       out.replaceChildren(h("div.thinking", h("div.meter.endless", h("i")), h("p", t("ask.thinking"))));
       try {
-        const result = await api.ask<{ answer: string | null; sources: Hit[]; seconds: number }>({ op: "ask_files", q: question, language: locale });
-        if (!result.answer) {
-          out.replaceChildren(h("p.answer", t("ask.nothing")));
+        const result = await api.ask<{ answers: Said[]; nothing: boolean }>({ op: "answers", q: question });
+        if (result.nothing || !result.answers.length) {
+          out.replaceChildren(h("p.answer", t("ask.nothing")), h("p.took", t("ask.nothing.why")));
           return;
         }
-        // A source opens at its page or its second, where the answer came from.
-        const tiles = result.sources.map((hit, index) => tileOf(hit, { side: 512, label: String(index + 1), onclick: () => void openHit(hit).catch(report) }));
-        const flash = (index: number) => {
-          const tile = tiles[index]?.element;
-          if (!tile) return;
-          tile.scrollIntoView({ block: "nearest", behavior: "smooth" });
-          tile.focus({ preventScroll: true });
-        };
-        const wall = new Wall({ height: () => 180 });
-        out.replaceChildren(answerText(result.answer, flash), h("p.took", t("ask.took", { s: Math.round(result.seconds), n: result.sources.length })), wall.element);
-        wall.set(tiles);
+        out.replaceChildren(...result.answers.map(saying));
       } catch (error) {
-        out.replaceChildren();
+        out.replaceChildren(h("p.wrong", t("ask.failed")));
         report(error);
       } finally {
         go.disabled = false;
@@ -130,7 +131,7 @@ export async function mountAsk({ content }: Room): Promise<void> {
   };
 
   body.replaceChildren(
-    kitCard("answers", t("ask.title"), t("kit.answers"), asking),
+    asking(),
     kitCard("speech", t("kit.speech.title"), t("kit.speech"), listening),
   );
   // FFmpeg, only where it's missing.

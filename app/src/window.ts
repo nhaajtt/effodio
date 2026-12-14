@@ -49,6 +49,16 @@ export async function mountWindow(root: HTMLElement): Promise<void> {
   let facesOn = !!settings.faces;
   const appWindow = getCurrentWindow();
   const field = Field.make();
+  // 0.5 could download a 2.5 GB chat model for answers. This version doesn't use it: the person is told, then the space
+  // comes back.
+  void (async () => {
+    const left = await api.ask<{ bytes: number }>({ op: "retired" }).catch(() => ({ bytes: 0 }));
+    if (!left.bytes) return;
+    toast(t("retired.removing"), 7000);
+    await new Promise((resolve) => setTimeout(resolve, 7500));
+    const freed = await api.ask<{ bytes: number }>({ op: "retired_remove" }).catch(() => null);
+    if (freed) toast(t("retired.done", { gb: (freed.bytes / 2 ** 30).toFixed(1) }), 5000);
+  })();
 
   // ---- The bar along the top: the places, and the window's own buttons. Dragging it moves the window.
   const places: [View, string][] = [["search", t("nav.search")], ["map", t("nav.map")], ["albums", t("nav.albums")], ["people", t("nav.people")], ["ask", t("nav.ask")], ["tidy", t("nav.tidy")]];

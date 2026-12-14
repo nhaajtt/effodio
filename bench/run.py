@@ -48,11 +48,14 @@ def percentile(values, share):
 def main():
     args = [a for a in sys.argv[1:]]
     named = {}
-    for flag in ("--models", "--out", "--home"):
+    for flag in ("--models", "--out", "--home", "--rows"):
         if flag in args:
             at = args.index(flag)
             named[flag] = args[at + 1]
             del args[at:at + 2]
+    if "--answers" in args:
+        args.remove("--answers")
+        named["--answers"] = True
     work, helper = Path(args[0]).resolve(), str(Path(args[1]).resolve())
     home = Path(named["--home"]).resolve() if "--home" in named else work / "home"
     home.mkdir(parents=True, exist_ok=True)
@@ -95,7 +98,20 @@ def main():
                         break
             if number > 0:  # the first search loads the model
                 latencies.append(result["ms"])
-            rows.append(dict(item, rank=rank, strong=len(strong), ms=result["ms"], top=paths[:1]))
+            first = result["hits"][0] if result["hits"] else None
+            signals = {k: first.get(k) for k in ("z", "cosine", "words", "score", "strong")} if first else None
+            # The sentences "Answers in your own words" would quote for the same question, and whether it said "nothing
+            # good enough". Only when asked for (--answers): it reads about a hundred sentences per question.
+            said = None
+            if "--answers" in named:
+                process.stdin.write(json.dumps({"id": 100000 + number, "op": "answers", "q": item["q"]}) + "\n")
+                process.stdin.flush()
+                reply = json.loads(process.stdout.readline())
+                said = reply["result"] if reply["ok"] else None
+            rows.append(dict(item, rank=rank, strong=len(strong), ms=result["ms"], top=paths[:1], signals=signals,
+                             nothing=said["nothing"] if said else None, best=said["best"] if said else None,
+                             answer_ms=said["ms"] if said else None,
+                             answer_files=[a["hit"]["path"].replace("\\", "/") for a in said["answers"]] if said else None))
         memory = peak_memory(process.pid)
     finally:
         process.stdin.close()
@@ -127,13 +143,19 @@ def main():
                                  for lang in ("en", "vi")},
         "by_style": {s: summary([r for r in rows if r["style"] == s and r["expect"]]) for s in ("natural", "keywords", "cross")},
         "pictures": summary([r for r in rows if r["kind"] == "picture"]),
-        "no_answer": {"queries": len(unanswerable), "with_a_strong_result": sum(1 for r in unanswerable if r.get("strong"))},
+        "no_answer": {"queries": len(unanswerable), "with_a_strong_result": sum(1 for r in unanswerable if r.get("strong")),
+                      "answers_said_nothing_good_enough": sum(1 for r in unanswerable if r.get("nothing"))},
+        "answerable_answers_said_nothing_good_enough": sum(1 for r in rows if r["expect"] and r.get("nothing")),
+        "answers_right_file_first": sum(1 for r in rows if r["expect"] and r.get("answer_files") and r["answer_files"][0].endswith("/" + r["expect"])),
         "search_ms_p50": round(statistics.median(latencies), 1),
         "search_ms_p95": round(percentile(latencies, 0.95), 1),
         "helper_peak_memory_mb": round(memory / 2**20),
         "misses": [{"q": r["q"], "expect": r["expect"], "rank": r["rank"], "top": r.get("top")} for r in rows
                    if r["expect"] and r["rank"] != 1][:40],
     }
+    if "--rows" in named:
+        # Per question: its answer's rank and the numbers of its first result, to calibrate "nothing good enough".
+        Path(named["--rows"]).write_text(json.dumps(rows, ensure_ascii=False), encoding="utf-8")
     text = json.dumps(report, ensure_ascii=False, indent=1)
     if "--out" in named:
         Path(named["--out"]).write_text(text, encoding="utf-8")

@@ -142,6 +142,12 @@ pub struct Searcher {
     pub(crate) segment_top: Option<i64>,
 }
 
+/// A text result is only called strong when the best of them has at least this cosine with the question, or holds every
+/// word of it. Chosen on the benchmark (docs/BENCHMARK.md): of its 584 questions with an answer the first result is at 0.693
+/// or more every time, of the 24 without one none is above 0.685. Without it, 11 of those 24 were called strong because
+/// "strong" was only ever relative to the best result.
+pub const CONFIDENT_COSINE: f64 = 0.69;
+
 /// A word found in more than this share of the segments (and in at least `COMMON_FLOOR`) ranks nothing: its weight
 /// is about zero, and reading its whole posting list is what made a query with it slow in a big index.
 const COMMON_SHARE: f64 = 0.05;
@@ -808,6 +814,22 @@ impl Searcher {
                 why,
             });
         }
+        // Nothing good enough: a question about text whose best result is not close to it, and has not all its words,
+        // has no strong results at all. They are still listed (folded away), never presented as answers.
+        let text_question = !terms.is_empty() && exclude_file.is_none() && negative.is_none();
+        let best_is_text = hits.first().is_some_and(|hit| {
+            matches!(hit.segment_kind, SegmentKind::Chunk | SegmentKind::Page | SegmentKind::Ocr)
+                && hit.cosine.is_some()
+        });
+        if text_question && best_is_text {
+            let confident =
+                hits.first().is_some_and(|hit| hit.cosine.is_some_and(|c| c >= CONFIDENT_COSINE) || hit.words >= 0.99);
+            if !confident {
+                for hit in &mut hits {
+                    hit.strong = false;
+                }
+            }
+        }
         Ok(hits)
     }
 
@@ -1200,6 +1222,26 @@ mod tests {
         ];
         let mut searcher = library(folder.path(), &files);
         assert_eq!(names(&search(&mut searcher, "tax return in:downloads")), vec!["a.txt"]);
+    }
+
+    #[test]
+    fn a_result_says_why_it_was_found_in_facts() {
+        let folder = tempfile::tempdir().unwrap();
+        let filler = filler();
+        let mut files: Vec<(&str, FileKind, &[&str])> = vec![
+            ("beach-dog.txt", FileKind::Doc, &["A dog runs on the beach at golden hour, chasing waves."]),
+            ("beach.mp4", FileKind::Video, &["Dog on the beach, golden light on the sand."]),
+        ];
+        let owned: Vec<[&str; 1]> = filler.iter().map(|(_, text)| [text.as_str()]).collect();
+        for (index, (name, _)) in filler.iter().enumerate() {
+            files.push((name.as_str(), FileKind::Doc, &owned[index]));
+        }
+        let mut searcher = library(folder.path(), &files);
+        let hits = search(&mut searcher, "kind:doc beach golden");
+        let first = &hits[0];
+        assert!(first.path.ends_with("beach-dog.txt"));
+        assert!(first.why.words.iter().any(|word| word.to_lowercase() == "beach"), "{:?}", first.why);
+        assert_eq!(first.why.filters, vec![("kind".to_string(), "doc".to_string())]);
     }
 
     #[test]

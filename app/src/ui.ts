@@ -1,7 +1,7 @@
 // Small pieces the pages share: building elements, icons and formatting.
 
 import { Hit } from "./api";
-import { locale, t } from "./i18n";
+import { locale, t, type Key } from "./i18n";
 
 type Child = Node | string | null | undefined | false;
 type Props = Record<string, unknown>;
@@ -163,12 +163,27 @@ export function place(hit: Hit): string | null {
   return null;
 }
 
-/** Why a result is there, in a few words. */
+/** Why a result is there, in plain words: the words of the question it has, whether its meaning is close, and the
+ *  filters it passed. No number: every part is something the person can check in the passage. */
 export function reason(hit: Hit): string {
-  if (hit.segment_kind === "ocr") return t("why.text");
-  const meaning = hit.z !== null && hit.z >= 2;
-  if (meaning && hit.words >= 0.5) return t("why.both");
-  return meaning || hit.words < 0.5 ? t("why.meaning") : t("why.words");
+  const why = hit.why;
+  if (!why) return "";
+  const quoted = why.words.slice(0, 5).map((word) => `“${word}”`).join(", ");
+  const parts: string[] = [];
+  if (hit.segment_kind === "ocr" && why.words.length) parts.push(t("why.textHas", { words: quoted }));
+  else if (why.words.length && why.meaning) parts.push(t("why.bothHas", { words: quoted }));
+  else if (why.words.length) parts.push(t("why.hasWords", { words: quoted }));
+  else if (why.name) parts.push(t("why.name"));
+  else if (why.meaning) parts.push(t("why.meaningOnly"));
+  if (why.filters.length) {
+    const label = (filter: [string, string]) => {
+      const [kind, value] = filter;
+      if (kind === "after" || kind === "before") return t(kind === "after" ? "why.after" : "why.before", { day: day(Number(value)) });
+      return t(`why.filter.${kind}` as Key, { value });
+    };
+    parts.push(t("why.filters", { list: why.filters.map(label).join(", ") }));
+  }
+  return parts.join(" ");
 }
 
 /** Runs `run` after `wait` ms without another call. */
@@ -180,12 +195,12 @@ export function debounce<A extends unknown[]>(run: (...args: A) => void, wait: n
   };
 }
 
-export function toast(message: string): void {
+export function toast(message: string, stay = 1600): void {
   document.querySelector(".toast")?.remove();
   const element = h("div.toast", { role: "status" }, message);
   document.body.append(element);
-  setTimeout(() => element.classList.add("leaving"), 1600);
-  setTimeout(() => element.remove(), 2000);
+  setTimeout(() => element.classList.add("leaving"), stay);
+  setTimeout(() => element.remove(), stay + 400);
 }
 
 export function applyAppearance(theme: string): void {

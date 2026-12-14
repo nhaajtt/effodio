@@ -32,6 +32,11 @@ pub fn query_prompt(text: &str) -> String {
     format!("task: search result | query: {text}")
 }
 
+/// A question that is looked at to find the sentence that answers it.
+pub fn question_prompt(text: &str) -> String {
+    format!("task: question answering | query: {text}")
+}
+
 /// Soft-token budgets: a screenshot's small text needs twice a photo's detail; a video has many frames.
 pub const PHOTO_BUDGET: usize = 140;
 pub const SCREENSHOT_BUDGET: usize = 280;

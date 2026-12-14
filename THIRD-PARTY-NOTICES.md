@@ -87,8 +87,6 @@ Apache 2.0. SQLCipher is a registered trademark of Zetetic LLC; Effodio is not a
 None of these is part of this repository or of the installer; the app downloads each one only when its feature
 is turned on, from the address given.
 
-- **Gemma 3 (4B, instruction-tuned)**, for answers from the files: https://huggingface.co/ggml-org/gemma-3-4b-it-GGUF.
-  By Google DeepMind, under the Gemma terms of use.
 - **Whisper (small)**, for the words spoken in recordings: https://huggingface.co/ggerganov/whisper.cpp. The model
   is by OpenAI (MIT); it runs on whisper.cpp by Georgi Gerganov and contributors (MIT),
   https://github.com/ggml-org/whisper.cpp
@@ -97,7 +95,6 @@ is turned on, from the address given.
   MIT). The model is by the Silero Team (https://github.com/snakers4/silero-vad); the ggml conversion is by ggml-org.
 - **YuNet** (finding faces, MIT) and **SFace** (telling them apart, Apache 2.0), from the OpenCV model zoo:
   https://huggingface.co/opencv/face_detection_yunet and https://huggingface.co/opencv/face_recognition_sface
-- **llama.cpp** programs, to run Gemma 3: https://github.com/ggml-org/llama.cpp (MIT).
 - **FFmpeg**, to read videos and recordings, when the computer has none: the "essentials" build by Gyan Doshi,
   https://github.com/GyanD/codexffmpeg, under the GPL v3. https://ffmpeg.org
 

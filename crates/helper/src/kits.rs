@@ -1,12 +1,10 @@
-//! Two things Effodio can do with a download more, each run as a program of its own on this computer:
-//! the words spoken in recordings and videos (whisper.cpp), and answers written from the files (llama.cpp with a
-//! small language model). Neither is fetched until someone asks for it.
+//! What Effodio can do with a download more, run as a program of its own on this computer: the words spoken in
+//! recordings and videos (whisper.cpp). It is not fetched until someone asks for it. (FFmpeg, for videos, is fetched on
+//! a computer that has none.)
 
 use crate::emit;
 use anyhow::{anyhow, bail, Result};
 use effodio_core::config;
-use effodio_core::query;
-use effodio_core::search::{Searcher, Settings};
 use effodio_core::store::Store;
 use effodio_core::text;
 use serde_json::{json, Value};
@@ -74,27 +72,6 @@ fn vad_file() -> Option<PathBuf> {
     Some(target)
 }
 
-const ANSWERS: Kit = Kit {
-    name: "answers",
-    program: "llama-completion.exe",
-    parts: &[
-        Part {
-            name: "llama-b12283-bin-win-cpu-x64.zip",
-            url: "https://github.com/ggml-org/llama.cpp/releases/download/b12283/llama-b12283-bin-win-cpu-x64.zip",
-            bytes: 25_058_174,
-            sha256: "dafb19ac757bfb7cfc1f91c6e26703264df861c4331e3ef6dc9543ae8d010c5e",
-            programs: true,
-        },
-        Part {
-            name: "gemma-3-4b-it-Q4_K_M.gguf",
-            url: "https://huggingface.co/ggml-org/gemma-3-4b-it-GGUF/resolve/d0976223747697cb51e056d85c532013931fe52e/gemma-3-4b-it-Q4_K_M.gguf",
-            bytes: 2_489_757_856,
-            sha256: "882e8d2db44dc554fb0ea5077cb7e4bc49e7342a1f0da57901c0802ea21a0863",
-            programs: false,
-        },
-    ],
-};
-
 /// FFmpeg, for computers that don't have it: videos and recordings can't be read without.
 const MEDIA: Kit = Kit {
     name: "media",
@@ -120,7 +97,6 @@ fn kit(name: &str) -> Result<&'static Kit> {
     match name {
         "media" => Ok(&MEDIA),
         "speech" => Ok(&SPEECH),
-        "answers" => Ok(&ANSWERS),
         _ => bail!("no such kit: {name}"),
     }
 }
@@ -163,13 +139,12 @@ struct Progress {
 }
 
 const IDLE: Progress = Progress { getting: false, done: 0, error: None };
-static PROGRESS: Mutex<[Progress; 3]> = Mutex::new([IDLE, IDLE, IDLE]);
+static PROGRESS: Mutex<[Progress; 2]> = Mutex::new([IDLE, IDLE]);
 
 fn slot(kit: &Kit) -> usize {
     match kit.name {
         "speech" => 0,
-        "answers" => 1,
-        _ => 2,
+        _ => 1,
     }
 }
 
@@ -183,12 +158,11 @@ fn fetch(part: &Part, target: &Path, before: u64, kit: &Kit) -> Result<()> {
     })
 }
 
-/// Every file the app can need, for a pack: the search model, the face models and FFmpeg, and with `all` the speech and
-/// answers kits too. Each is (name, bytes, SHA-256, where its makers publish it).
+/// Every file the app can need, for a pack: the search model, the face models and FFmpeg, and with `all` the speech kit too. Each is (name, bytes, SHA-256, where its makers publish it).
 pub fn every_file(all: bool) -> Vec<(&'static str, u64, &'static str, String)> {
     let mut list: Vec<_> = effodio_embed::files::ALL.iter().map(|f| (f.name, f.bytes, f.sha256, f.url())).collect();
     list.extend(effodio_faces::files::ALL.iter().map(|f| (f.name, f.bytes, f.sha256, f.url())));
-    let kits: &[&Kit] = if all { &[&MEDIA, &SPEECH, &ANSWERS] } else { &[&MEDIA] };
+    let kits: &[&Kit] = if all { &[&MEDIA, &SPEECH] } else { &[&MEDIA] };
     for kit in kits {
         list.extend(kit.parts.iter().map(|p| (p.name, p.bytes, p.sha256, p.url.to_string())));
     }
@@ -210,10 +184,6 @@ pub fn what(name: &str) -> &'static str {
         "whisper-bin-x64.zip" => "whisper.cpp b5454 (ggml.ai, MIT): the program that turns speech into text",
         "ggml-small.bin" => "Whisper small (OpenAI, MIT): the speech-to-text model",
         "ggml-silero-v5.1.2.bin" => "Silero VAD v5.1.2 (Silero Team, MIT): finds speech, so silence and music are not transcribed",
-        "llama-b12283-bin-win-cpu-x64.zip" => "llama.cpp b12283 for CPUs (ggml.ai, MIT): runs the answers model",
-        "gemma-3-4b-it-Q4_K_M.gguf" => {
-            "Gemma 3 4B instruct (Google DeepMind, Gemma terms, ai.google.dev/gemma/terms): answers questions about your files"
-        }
         _ => "",
     }
 }
@@ -434,105 +404,24 @@ pub fn listen_all(store: &mut Store, stop: &AtomicBool) -> Result<usize> {
     Ok(done)
 }
 
-// ---- Answers from the files ---------------------------------------------------------------------------------
+// ---- What an earlier version downloaded for a chat model -------------------------------------------------
 
-/// Answers a question from the passages a search for it finds. `vector`: the question's embedding.
-pub fn answer(searcher: &mut Searcher, question: &str, vector: Option<&[f32]>, vietnamese: bool) -> Result<Value> {
-    let kit = &ANSWERS;
-    let program = program(kit).filter(|_| ready(kit)).ok_or_else(|| anyhow!("the answers kit isn't there"))?;
-    let started = std::time::Instant::now();
-    let parsed = query::parse(question, 0.0);
-    let hits = searcher.search(&parsed, vector, None, None, &Settings { limit: 24, ..Settings::default() })?;
-    let mut sources: Vec<(Value, String)> = Vec::new();
-    for hit in &hits {
-        if sources.len() == 6 {
-            break;
-        }
-        let words = searcher.text_of(hit.segment)?.or_else(|| hit.excerpt.clone()).unwrap_or_default();
-        let words: String = words.replace(['«', '»'], "").chars().take(1400).collect();
-        // One passage a file is enough to answer from, and leaves room for other files.
-        if words.trim().len() < 40 || sources.iter().any(|(known, _)| known["file"] == json!(hit.file)) {
-            continue;
-        }
-        sources.push((serde_json::to_value(hit)?, words));
+/// The chat model and its programs that 0.5 could download (Gemma 3 4B, 2.5 GB, and llama.cpp's command-line
+/// programs). Nothing in this version uses them: answers come from the files' own sentences now.
+const RETIRED_MODEL: &str = "gemma-3-4b-it-Q4_K_M.gguf";
+
+fn retired_paths() -> [PathBuf; 2] {
+    [config::models_folder().join("Tools").join("answers"), config::models_folder().join(RETIRED_MODEL)]
+}
+
+fn size_of(path: &Path) -> u64 {
+    match std::fs::metadata(path) {
+        Ok(meta) if meta.is_dir() => std::fs::read_dir(path)
+            .map(|entries| entries.flatten().map(|entry| size_of(&entry.path())).sum())
+            .unwrap_or(0),
+        Ok(meta) => meta.len(),
+        Err(_) => 0,
     }
-    if sources.is_empty() {
-        return Ok(json!({"answer": null, "sources": [], "seconds": 0.0}));
-    }
-    let mut prompt = String::from("<start_of_turn>user\n");
-    prompt.push_str(
-        "Answer the question using only the numbered sources below, which come from the user's own files. \
-         After each statement give the number of the source it comes from in square brackets, like [2]. \
-         If the sources don't contain the answer, say that they don't. Be brief: a few sentences.",
-    );
-    prompt.push_str(if vietnamese {
-        " Answer in Vietnamese.\n\n"
-    } else {
-        " Answer in the language of the question.\n\n"
-    });
-    for (index, (hit, words)) in sources.iter().enumerate() {
-        let name = Path::new(hit["path"].as_str().unwrap_or_default())
-            .file_name()
-            .unwrap_or_default()
-            .to_string_lossy()
-            .to_string();
-        prompt.push_str(&format!("[{}] {name}\n{words}\n\n", index + 1));
-    }
-    prompt.push_str(&format!("Question: {question}<end_of_turn>\n<start_of_turn>model\n"));
-    let folder = config::cache_folder().join("work");
-    std::fs::create_dir_all(&folder)?;
-    let file = folder.join(format!("{}.txt", std::process::id()));
-    std::fs::write(&file, &prompt)?;
-    let output = quiet(&program)
-        .arg("-m")
-        .arg(model(kit).unwrap_or_default())
-        .arg("-f")
-        .arg(&file)
-        .args([
-            "-n",
-            "400",
-            "--temp",
-            "0.2",
-            "-c",
-            "8192",
-            "-t",
-            &threads(),
-            "-no-cnv",
-            "--no-display-prompt",
-            "--simple-io",
-        ])
-        .output();
-    effodio_core::lock::scrub(&file).ok();
-    let output = output?;
-    // The program colours its output for a terminal: the colour codes go.
-    let raw = String::from_utf8_lossy(&output.stdout).replace('\r', "");
-    let mut answer = String::new();
-    let mut letters = raw.chars();
-    while let Some(letter) = letters.next() {
-        if letter == '\u{1b}' {
-            for code in letters.by_ref() {
-                if code.is_ascii_alphabetic() {
-                    break;
-                }
-            }
-        } else {
-            answer.push(letter);
-        }
-    }
-    for end in ["<end_of_turn>", "[end of text]", "<eos>"] {
-        if let Some(at) = answer.find(end) {
-            answer.truncate(at);
-        }
-    }
-    let answer = answer.trim();
-    if answer.is_empty() {
-        bail!("the language model gave no answer");
-    }
-    Ok(json!({
-        "answer": answer,
-        "sources": sources.into_iter().map(|(hit, _)| hit).collect::<Vec<_>>(),
-        "seconds": started.elapsed().as_secs_f64(),
-    }))
 }
 
 /// The requests about the kits themselves. `None`: not one of them.
@@ -542,7 +431,7 @@ pub fn handle(request: &Value) -> Option<Result<Value>> {
             let mut media = status_of(&MEDIA);
             // FFmpeg from anywhere will do: installed on the computer, or the copy fetched here.
             media["ready"] = json!(effodio_core::readers::media::ffmpeg().is_some());
-            Some(Ok(json!({"speech": status_of(&SPEECH), "answers": status_of(&ANSWERS), "media": media})))
+            Some(Ok(json!({"speech": status_of(&SPEECH), "media": media})))
         }
         // Is there a newer Effodio? Asks the website for its version number, and sends nothing.
         "update_check" => Some((|| {
@@ -577,6 +466,15 @@ pub fn handle(request: &Value) -> Option<Result<Value>> {
                 all[slot(kit)].error = result.err().map(|error| format!("{error:#}"));
             });
             Ok(json!({}))
+        })()),
+        // What the earlier chat model left on the disk, and taking it away.
+        "retired" => Some(Ok(json!({"bytes": retired_paths().iter().map(|path| size_of(path)).sum::<u64>()}))),
+        "retired_remove" => Some((|| {
+            let freed: u64 = retired_paths().iter().map(|path| size_of(path)).sum();
+            let [tools, model] = retired_paths();
+            std::fs::remove_dir_all(tools).ok();
+            std::fs::remove_file(model).ok();
+            Ok(json!({"bytes": freed}))
         })()),
         "kit_remove" => Some((|| {
             let kit = kit(request["kit"].as_str().unwrap_or_default())?;

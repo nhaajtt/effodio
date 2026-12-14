@@ -33,7 +33,7 @@ pub fn ask(app: AppHandle, request: Value) -> Result<Value, String> {
                 | "face_example"
                 | "faces_of"
                 | "face_name"
-                | "ask_files"
+                | "answers"
                 | "update_check"
                 | "people_merge"
         )

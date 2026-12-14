@@ -2,7 +2,7 @@
 # that installs for the current user (no administrator rights).
 #   pwsh scripts\package.ps1 [-Flavor cpu|vulkan] [-Full]
 # -Full: the setup carries the search model, the face models and FFmpeg (about 1 GB more), so a computer without the
-# internet gets everything but the speech and answers kits. Each file is checked against its SHA-256 when packed and
+# internet gets everything but the speech kit. Each file is checked against its SHA-256 when packed and
 # again when the app takes it.
 param([string]$Flavor = "cpu", [switch]$Full)
 $ErrorActionPreference = "Stop"
