@@ -313,6 +313,14 @@ impl Store {
         }
     }
 
+    /// Every path the index holds that starts with `prefix` (a folder's path and a separator), at any depth.
+    pub fn paths_under(&self, prefix: &str) -> Result<Vec<String>> {
+        let like = format!("{}%", like_escape(prefix));
+        let mut statement = self.db.prepare("SELECT path FROM files WHERE path LIKE ? ESCAPE '\\'")?;
+        let rows = statement.query_map([like], |row| row.get::<_, String>(0))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
     /// A file that's gone (the watcher), or a whole folder (`path` as a prefix).
     pub fn forget(&mut self, path: &Path) -> Result<usize> {
         let exact = path.to_string_lossy().into_owned();

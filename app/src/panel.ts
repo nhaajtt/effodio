@@ -11,6 +11,7 @@ export function statusLine(state: IndexState, files: number | null): { text: str
   if (state.waiting_for === "model") return { text: t("status.model"), mood: "waiting" };
   if (state.paused || state.waiting_for === "paused") return { text: t("status.paused"), mood: "waiting" };
   if (state.waiting_for === "battery") return { text: t("status.battery"), mood: "waiting" };
+  if (state.waiting_for === "fullscreen" || state.waiting_for === "saver" || state.waiting_for === "load") return { text: t(`status.rest.${state.waiting_for}`), mood: "waiting" };
   if (state.running) {
     if (state.phase === "crawling") return { text: t("status.crawling"), mood: "working" };
     if (state.phase === "loading") return { text: t("status.loading"), mood: "working" };

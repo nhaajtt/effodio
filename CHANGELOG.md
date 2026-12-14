@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+**Calm and fast**
+- Indexing rests by itself while a full-screen program or a presentation has the screen, while Windows battery saver is
+  on, and while other programs use most of the processor. The window says why, and it goes on by itself when that
+  ends. A rest only ever happens between two files, so nothing is cut off. Effodio never looks at window titles or at
+  what is being played; it asks Windows only for these three states.
+- Changes made while Effodio was closed (files changed, renamed, moved, deleted) are found from the Windows change
+  journal of the drive when it can be trusted, without a full walk of the folders. On any doubt (another file system,
+  no journal on the drive, a journal that was reset or has wrapped, too many changes, a folder renamed or moved) the
+  folders are walked as before.
+- Assistants: the record shows the latest 8 asks; dates follow the language of the window; no text in the settings
+  page is cut off in a narrow window; the question above the answers is made smaller instead of cut when it is long.
+
 **Assistants and the window**
 - Settings > Assistants: give an assistant folders and a number of days, see before pressing what it will read and
   until when, copy its key and settings text once, switch it off, remove it, read what it asked and got.

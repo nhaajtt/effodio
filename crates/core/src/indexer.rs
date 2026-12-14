@@ -739,6 +739,80 @@ mod tests {
         (store, summary, events)
     }
 
+    /// Resting while a run is under way (the pause the window asks for) and being stopped in the middle must leave the
+    /// index whole, and a later run must end with exactly what an undisturbed run ends with.
+    #[test]
+    fn resting_and_stopping_in_the_middle_lose_nothing() {
+        let make = |folder: &Path| {
+            let files = folder.join("files");
+            fs::create_dir_all(&files).unwrap();
+            for n in 0..60 {
+                fs::write(
+                    files.join(format!("note-{n:02}.txt")),
+                    format!("Note {n}: the invoice number is {} and it is due soon. ", n * 7919).repeat(6),
+                )
+                .unwrap();
+            }
+        };
+        let list = |store: &Store| -> Vec<(String, i64)> {
+            let mut statement = store.db.prepare("SELECT f.path, COUNT(s.id) FROM files f LEFT JOIN segments s ON s.file = f.id GROUP BY f.id ORDER BY f.path").unwrap();
+            statement.query_map([], |row| Ok((row.get(0)?, row.get(1)?))).unwrap().map(|row| row.unwrap()).collect()
+        };
+        let clean = tempfile::tempdir().unwrap();
+        make(clean.path());
+        let (clean_store, _, _) = indexed(clean.path(), Options { ocr: false, ..Default::default() });
+        let wanted: Vec<i64> = list(&clean_store).iter().map(|(_, n)| *n).collect();
+        assert_eq!(wanted.len(), 60);
+
+        let folder = tempfile::tempdir().unwrap();
+        make(folder.path());
+        let mut store = Store::open(&folder.path().join("index.db")).unwrap();
+        let roots = vec![Root { path: folder.path().join("files"), exclude: vec![] }];
+        let found = crawl(&roots, &Custom::default(), &AtomicBool::new(false));
+        store.reconcile(&[folder.path().join("files")], &found.files).unwrap();
+        let (stop, pause) = (AtomicBool::new(false), AtomicBool::new(false));
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                // A game starts and ends three times; the last time the run is stopped while it rests.
+                for round in 0..3 {
+                    std::thread::sleep(std::time::Duration::from_millis(30));
+                    pause.store(true, Ordering::Relaxed);
+                    std::thread::sleep(std::time::Duration::from_millis(300));
+                    if round == 2 {
+                        stop.store(true, Ordering::Relaxed);
+                    }
+                    pause.store(false, Ordering::Relaxed);
+                }
+            });
+            let mut embed = FakeEmbed;
+            let mut indexer = Indexer {
+                store: &mut store,
+                embed: &mut embed,
+                options: Options { ocr: false, ..Default::default() },
+                stop: &stop,
+                pause: &pause,
+            };
+            let _ = indexer.run(|_| {});
+        });
+        let check: String = store.db.query_row("PRAGMA integrity_check", [], |row| row.get(0)).unwrap();
+        assert_eq!(check, "ok");
+        // Whatever is marked done is whole: it has its segments.
+        let done_without_segments: i64 = store.db.query_row("SELECT COUNT(*) FROM files f WHERE f.state = 'done' AND NOT EXISTS (SELECT 1 FROM segments s WHERE s.file = f.id)", [], |row| row.get(0)).unwrap();
+        assert_eq!(done_without_segments, 0);
+        let (stop, pause) = (AtomicBool::new(false), AtomicBool::new(false));
+        let mut embed = FakeEmbed;
+        let mut indexer = Indexer {
+            store: &mut store,
+            embed: &mut embed,
+            options: Options { ocr: false, ..Default::default() },
+            stop: &stop,
+            pause: &pause,
+        };
+        let summary = indexer.run(|_| {}).unwrap();
+        assert!(!summary.stopped);
+        assert_eq!(list(&store).iter().map(|(_, n)| *n).collect::<Vec<_>>(), wanted);
+    }
+
     #[test]
     fn documents_and_pictures_become_segments() {
         let folder = tempfile::tempdir().unwrap();

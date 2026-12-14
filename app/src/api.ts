@@ -92,7 +92,7 @@ export interface IndexState {
   total: number;
   current: string | null;
   failed: number;
-  waiting_for: "model" | "battery" | "paused" | null;
+  waiting_for: "model" | "battery" | "paused" | "fullscreen" | "saver" | "load" | null;
   error: string | null;
   finished_at: number | null;
   last_indexed: number;

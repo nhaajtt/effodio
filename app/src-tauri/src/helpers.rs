@@ -221,6 +221,11 @@ impl Task {
         Ok(Task { child, stdin: Mutex::new(stdin) })
     }
 
+    /// The helper's process id, so that its own share of the processor is not counted as someone else's load.
+    pub fn pid(&self) -> Option<u32> {
+        Some(self.child.lock().unwrap().id())
+    }
+
     /// A line to the helper: `pause`, `resume` or `stop`.
     pub fn tell(&self, word: &str) {
         if let Some(stdin) = self.stdin.lock().unwrap().as_mut() {

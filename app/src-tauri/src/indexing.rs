@@ -73,7 +73,7 @@ pub(crate) fn start_index(app: &AppHandle, paths: Option<Vec<PathBuf>>) {
     } else if settings.only_on_power && !native::on_power() {
         Some("battery")
     } else {
-        None
+        shared.rest.lock().unwrap().map(|reason| reason.word())
     };
     {
         let mut current = shared.index_state.lock().unwrap();
@@ -88,6 +88,10 @@ pub(crate) fn start_index(app: &AppHandle, paths: Option<Vec<PathBuf>>) {
             return;
         }
         if waiting_for.is_some() || settings.roots.is_empty() {
+            if matches!(waiting_for, Some("fullscreen" | "saver" | "load")) {
+                // Nothing is lost: what was asked for is done when the resting ends.
+                shared.owed.store(true, Ordering::Relaxed);
+            }
             drop(current);
             publish(app);
             return;
@@ -184,6 +188,62 @@ pub(crate) fn watch_loop(app: AppHandle) {
             start_index(&app, None);
         } else {
             start_index(&app, Some(paths));
+        }
+    });
+}
+
+/// Looks at the computer every few seconds (a handful of system calls, measured in the notes of the stage) and lets a run
+/// rest while a full-screen program or presentation has the screen, while battery saver is on, or while others use most of
+/// the processor. A rest is only ever a pause between two files: nothing is cut off, and the run goes on by itself.
+pub(crate) fn rest_loop(app: AppHandle) {
+    std::thread::spawn(move || {
+        let mut probe = effodio_core::rest::Probe::default();
+        let mut rest = effodio_core::rest::Rest::default();
+        loop {
+            std::thread::sleep(Duration::from_secs(5));
+            let shared = state(&app);
+            let own = shared.index.lock().unwrap().as_ref().and_then(|task| task.pid());
+            let reason = rest.step(probe.look(own));
+            let changed = {
+                let mut known = shared.rest.lock().unwrap();
+                let changed = *known != reason;
+                *known = reason;
+                changed
+            };
+            if !changed {
+                continue;
+            }
+            let paused_by_person = Config::load().paused;
+            let running = {
+                let mut current = shared.index_state.lock().unwrap();
+                if current.running {
+                    if reason.is_some() {
+                        current.waiting_for = reason.map(|r| r.word().to_string());
+                    } else if matches!(current.waiting_for.as_deref(), Some("fullscreen" | "saver" | "load")) {
+                        current.waiting_for = None;
+                    }
+                }
+                current.running
+            };
+            if running {
+                if let Some(task) = shared.index.lock().unwrap().as_ref() {
+                    if reason.is_some() {
+                        task.tell("pause");
+                    } else if !paused_by_person {
+                        task.tell("resume");
+                    }
+                }
+            } else if reason.is_none() {
+                let mut current = shared.index_state.lock().unwrap();
+                if matches!(current.waiting_for.as_deref(), Some("fullscreen" | "saver" | "load")) {
+                    current.waiting_for = None;
+                }
+                drop(current);
+                if shared.owed.swap(false, Ordering::Relaxed) {
+                    start_index(&app, None);
+                }
+            }
+            publish(&app);
         }
     });
 }

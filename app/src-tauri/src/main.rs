@@ -44,7 +44,8 @@ pub struct IndexState {
     pub total: usize,
     pub current: Option<String>,
     pub failed: usize,
-    /// Why indexing isn't running though there may be work: `model`, `battery`, `paused`, or nothing.
+    /// Why indexing isn't running though there may be work: `model`, `battery`, `paused`, or while a run rests:
+    /// `fullscreen`, `saver`, `load`; or nothing.
     pub waiting_for: Option<String>,
     pub error: Option<String>,
     /// Seconds since 1970 when the last run ended.
@@ -63,6 +64,9 @@ pub struct App {
     dirty: Mutex<(HashSet<PathBuf>, Instant)>,
     /// A full pass is wanted once the current run ends.
     again: AtomicBool,
+    /// Why indexing rests now (see `effodio_core::rest`), and whether a start was turned away meanwhile.
+    rest: Mutex<Option<effodio_core::rest::Reason>>,
+    owed: AtomicBool,
     watcher: Mutex<Option<notify::RecommendedWatcher>>,
     /// The panel stays open when it loses the focus (a file dialog or a drag is under way).
     pinned: AtomicBool,
@@ -210,6 +214,8 @@ fn main() {
             speed: Mutex::new(None),
             dirty: Mutex::new((HashSet::new(), Instant::now())),
             again: AtomicBool::new(false),
+            rest: Mutex::new(None),
+            owed: AtomicBool::new(false),
             watcher: Mutex::new(None),
             pinned: AtomicBool::new(false),
             pause_item: Mutex::new(None),
@@ -266,6 +272,7 @@ fn main() {
             // A shortcut that's taken mustn't stop the app from starting: the tray icon opens the panel too.
             let _ = apply(&handle, &settings, None);
             watch_loop(handle.clone());
+            rest_loop(handle.clone());
             if vault::locked() {
                 // Nothing can run until the key is dealt with, so the window opens whatever the start was.
                 show_main(&handle, None, None);
