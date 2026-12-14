@@ -27,12 +27,10 @@ pub fn helper_path() -> Result<PathBuf> {
 fn command(arguments: &[&str]) -> Result<Command> {
     let mut command = Command::new(helper_path()?);
     command.args(arguments);
-    // With Windows Hello on, the person was asked once, here; the helper is handed the key rather than ask again.
-    if effodio_core::vault::hello_on(&effodio_core::vault::key_file()) {
-        if let Some(key) = effodio_core::vault::current() {
-            let (name, value) = key.handoff();
-            command.env(name, value);
-        }
+    // With Windows Hello on, the person was asked once, here; the helper is handed the key on its input rather than ask
+    // again (`give_key` writes it after the start).
+    if handing_key() {
+        command.arg(effodio_core::vault::HANDOFF_FLAG);
     }
     #[cfg(windows)]
     {
@@ -40,6 +38,18 @@ fn command(arguments: &[&str]) -> Result<Command> {
         command.creation_flags(0x0800_0000); // no console window
     }
     Ok(command)
+}
+
+fn handing_key() -> bool {
+    effodio_core::vault::hello_on(&effodio_core::vault::key_file()) && effodio_core::vault::current().is_some()
+}
+
+/// The first line a helper started with the hand-over flag reads: the key.
+fn give_key(stdin: &mut Option<ChildStdin>) {
+    if let (Some(input), Some(key)) = (stdin.as_mut(), effodio_core::vault::current()) {
+        let _ = input.write_all(key.handoff_line().as_bytes());
+        let _ = input.flush();
+    }
 }
 
 /// Requests waiting for their answer, each with the helper (by its number) it was sent to.
@@ -103,7 +113,11 @@ impl Serve {
         if let Some(job) = self.job.as_ref() {
             job.add(&child);
         }
-        let stdin = child.stdin.take().ok_or_else(|| anyhow!("the helper has no input"))?;
+        let mut stdin = child.stdin.take();
+        if handing_key() {
+            give_key(&mut stdin);
+        }
+        let stdin = stdin.ok_or_else(|| anyhow!("the helper has no input"))?;
         let stdout = child.stdout.take().ok_or_else(|| anyhow!("the helper has no output"))?;
         let waiting = self.waiting.clone();
         let generation = self.started.fetch_add(1, Ordering::Relaxed) + 1;
@@ -182,7 +196,10 @@ impl Task {
         if let Some(job) = job {
             job.add(&child);
         }
-        let stdin = child.stdin.take();
+        let mut stdin = child.stdin.take();
+        if handing_key() {
+            give_key(&mut stdin);
+        }
         let stdout = child.stdout.take().ok_or_else(|| anyhow!("the helper has no output"))?;
         let child = Arc::new(Mutex::new(child));
         let watched = child.clone();
@@ -219,7 +236,17 @@ impl Task {
 
 /// Runs a helper command that prints one JSON line and ends (`status`, `estimate`).
 pub fn once(arguments: &[&str]) -> Result<Value> {
-    let output = command(arguments)?.stdin(Stdio::null()).stderr(Stdio::null()).output()?;
+    let mut command = command(arguments)?;
+    let handing = handing_key();
+    command.stdin(if handing { Stdio::piped() } else { Stdio::null() }).stdout(Stdio::piped()).stderr(Stdio::null());
+    let mut child = command.spawn()?;
+    if handing {
+        let mut input = child.stdin.take();
+        give_key(&mut input);
+        // Closing the input ends what the helper may read after the key.
+        drop(input);
+    }
+    let output = child.wait_with_output()?;
     let text = String::from_utf8_lossy(&output.stdout);
     let line = text.lines().last().ok_or_else(|| anyhow!("the helper said nothing"))?;
     let value: Value = serde_json::from_str(line)?;

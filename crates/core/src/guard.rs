@@ -74,6 +74,12 @@ pub fn open_guarded_with(file: &Path, key: Option<&Key>) -> Result<(Store, Optio
     if !file.exists() || sound(file, key)? {
         return Ok((Store::open_with(file, key)?, None));
     }
+    if let Some(key) = key {
+        // A key that is not this index's would look like damage and move the index aside: it is told apart first.
+        if crate::lock::fit(file, key) == crate::lock::Fit::Wrong {
+            return Err(vault::Lost::WrongKey.into());
+        }
+    }
     let folder = backups_folder(file);
     std::fs::create_dir_all(&folder)?;
     // Two programs may find it at the same moment: one repairs, the other asks to try again.

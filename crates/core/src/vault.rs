@@ -75,8 +75,9 @@ pub fn forget() {
     }
 }
 
-/// The environment variable a program that has the key hands to the helper it starts.
-pub const HANDOFF: &str = "EFFODIO_KEY_HANDOFF";
+/// The argument that tells a helper its first line of standard input is the key (hex). Environment blocks end up in
+/// crash reports and in process listings; a pipe does not, so the key goes through one.
+pub const HANDOFF_FLAG: &str = "--key-stdin";
 
 fn parse_hex(text: &str) -> Option<Key> {
     let text = text.trim();
@@ -91,9 +92,10 @@ fn parse_hex(text: &str) -> Option<Key> {
 }
 
 impl Key {
-    /// For the one helper this program starts when Windows Hello keeps the key, which would ask again otherwise.
-    pub fn handoff(&self) -> (&'static str, String) {
-        (HANDOFF, self.pragma().trim_start_matches("x'").trim_end_matches('\'').to_string())
+    /// The line to write to the standard input of a helper started with `HANDOFF_FLAG`, which would otherwise ask the
+    /// person for Windows Hello again.
+    pub fn handoff_line(&self) -> String {
+        format!("{}\n", self.pragma().trim_start_matches("x'").trim_end_matches('\''))
     }
 }
 
@@ -173,6 +175,9 @@ pub enum Lost {
     CannotUnwrap(String),
     /// The file is not a key file.
     Damaged,
+    /// The key is a good key, but it is not the one this index was locked with (another install's key, an index copied
+    /// in from elsewhere). Nothing is moved or replaced: the right key may turn up.
+    WrongKey,
     /// There is a locked index but no key file at all: the key was deleted, or only part of the folder was copied.
     Missing,
 }
@@ -182,6 +187,7 @@ impl std::fmt::Display for Lost {
         match self {
             Lost::CannotUnwrap(why) => write!(formatter, "the key to the index cannot be unwrapped: {why}"),
             Lost::Damaged => write!(formatter, "the key file is damaged"),
+            Lost::WrongKey => write!(formatter, "this key does not open the index; it was locked with another one"),
             Lost::Missing => write!(formatter, "the key file is missing, and an index locked with it is here"),
         }
     }
@@ -213,12 +219,73 @@ fn create_key(file: &Path) -> Result<Key> {
     let placed = std::fs::hard_link(&temporary, file);
     std::fs::remove_file(&temporary).ok();
     match placed {
-        Ok(()) => Ok(key),
+        Ok(()) => {
+            // The second copy, so that one small damaged file never decides over the whole index.
+            write_checked(&copy_file(file), &bytes)?;
+            Ok(key)
+        }
         Err(error) if file.exists() => {
             let _ = error;
             read_key(file)?.ok_or_else(|| anyhow!("the key file vanished"))
         }
         Err(error) => Err(error).context("can't write the key file"),
+    }
+}
+
+/// The second wrapped copy of the key, beside `file` (`key.bin` has `key.copy.bin`).
+fn copy_file(file: &Path) -> PathBuf {
+    file.with_extension("copy.bin")
+}
+
+/// Written whole, flushed, and read back: a file that did not take is an error now, not a lost key later.
+fn write_checked(file: &Path, bytes: &[u8]) -> Result<()> {
+    write_atomic(file, bytes)?;
+    let back = std::fs::read(file).with_context(|| format!("can't read back {}", file.display()))?;
+    if back != bytes {
+        anyhow::bail!("{} did not hold what was written to it", file.display());
+    }
+    Ok(())
+}
+
+/// Both files of the key, the first one and its copy.
+fn write_both(file: &Path, bytes: &[u8]) -> Result<()> {
+    write_checked(file, bytes)?;
+    write_checked(&copy_file(file), bytes)
+}
+
+/// The key in `file`, or in its copy when `file` is damaged or missing; whichever is wrong is written again from the
+/// other. `None` only when neither file exists.
+pub fn read_pair(file: &Path) -> Result<Option<Key>> {
+    let copy = copy_file(file);
+    let first = read_key(file);
+    if let Ok(Some(_)) = first {
+        // Make the copy again if it is missing or differs.
+        if let Ok(bytes) = std::fs::read(file) {
+            if std::fs::read(&copy).map(|other| other != bytes).unwrap_or(true) {
+                write_checked(&copy, &bytes).ok();
+            }
+        }
+        return first;
+    }
+    // A closed Windows Hello prompt is the person's answer, not damage.
+    if let Err(error) = &first {
+        if error.downcast_ref::<crate::hello::Cancelled>().is_some() {
+            return first;
+        }
+    }
+    match read_key(&copy) {
+        Ok(Some(key)) => {
+            if let Ok(bytes) = std::fs::read(&copy) {
+                write_checked(file, &bytes).ok();
+            }
+            Ok(Some(key))
+        }
+        Ok(None) => first,
+        // The copy is no better: the first file's own answer stands, or the copy's when there is no first file.
+        Err(error) => match first {
+            Ok(None) => Err(error),
+            _ => first,
+        },
     }
 }
 
@@ -246,7 +313,10 @@ pub fn read_key(file: &Path) -> Result<Option<Key>> {
 
 /// Whether the key in `file` needs Windows Hello.
 pub fn hello_on(file: &Path) -> bool {
-    std::fs::read(file).map(|bytes| bytes.starts_with(HELLO_MAGIC)).unwrap_or(false)
+    let known = |bytes: &Vec<u8>| bytes.starts_with(HELLO_MAGIC) || bytes.starts_with(KEY_MAGIC);
+    // The first file is damaged: the copy says.
+    let bytes = std::fs::read(file).ok().filter(known).or_else(|| std::fs::read(copy_file(file)).ok().filter(known));
+    bytes.map(|bytes| bytes.starts_with(HELLO_MAGIC)).unwrap_or(false)
 }
 
 /// Locks the key in `file` with Windows Hello as well (`on`), or takes that lock off. Asks the person to prove
@@ -256,7 +326,7 @@ pub fn set_hello(file: &Path, key: &Key, on: bool) -> Result<()> {
         let wrapped = crate::hello::wrap(key, true)?;
         let mut bytes = HELLO_MAGIC.to_vec();
         bytes.extend(protect(&wrapped)?);
-        write_atomic(file, &bytes)?;
+        write_both(file, &bytes)?;
     } else {
         write_key(file, key)?;
         crate::hello::forget();
@@ -267,7 +337,7 @@ pub fn set_hello(file: &Path, key: &Key, on: bool) -> Result<()> {
 pub fn write_key(file: &Path, key: &Key) -> Result<()> {
     let mut bytes = KEY_MAGIC.to_vec();
     bytes.extend(protect(&key.0)?);
-    write_atomic(file, &bytes)
+    write_both(file, &bytes)
 }
 
 /// Unlocks this program: the key in `key.bin`, made now when there is none (first run, or an install that has never had
@@ -277,16 +347,17 @@ pub fn ensure() -> Result<Key> {
     if let Some(key) = current() {
         return Ok(key);
     }
-    // The app asked the person once (Windows Hello) and hands the key to the helper it starts, so each helper does not
-    // ask again. The variable is removed so that nothing this program starts afterwards inherits it.
-    if let Some(hex) = std::env::var_os(HANDOFF) {
-        std::env::remove_var(HANDOFF);
-        if let Some(key) = parse_hex(&hex.to_string_lossy()) {
-            install(key.clone());
-            return Ok(key);
-        }
-    }
     let key = ensure_in(&crate::config::home())?;
+    install(key.clone());
+    Ok(key)
+}
+
+/// A helper started with `HANDOFF_FLAG`: the first line of its standard input is the key the app already has. Read
+/// before anything else reads that input. A line that is not a key is an error and installs nothing.
+pub fn take_handoff(input: &mut impl std::io::BufRead) -> Result<Key> {
+    let mut line = String::new();
+    input.read_line(&mut line).context("can't read the key from the input")?;
+    let key = parse_hex(&line).ok_or_else(|| anyhow!("the first line on the input is not a key"))?;
     install(key.clone());
     Ok(key)
 }
@@ -294,23 +365,40 @@ pub fn ensure() -> Result<Key> {
 /// `ensure` for the state folder `home`, without installing the key.
 pub fn ensure_in(home: &Path) -> Result<Key> {
     let file = home.join("key.bin");
-    let key = match read_key(&file)? {
+    let key = match read_pair(&file)? {
         Some(key) => key,
         None => {
-            // A locked index without its key must never get a new key: that would read as a damaged index and be
-            // replaced by an empty one without a word.
-            let index = home.join("index.db");
-            let locked =
-                !crate::lock::is_plain(&index) && std::fs::metadata(&index).map(|meta| meta.len() > 0).unwrap_or(false);
-            if locked {
+            // Locked data without its key (the index, or only its backups) must never get a new key: that would read
+            // as a damaged index and be replaced by an empty one without a word.
+            if locked_data_in(home) {
                 return Err(Lost::Missing.into());
             }
             create_key(&file)?
         }
     };
+    // A key that is good but is not this index's says so, and nothing is moved.
+    let index = home.join("index.db");
+    if index.exists() && matches!(crate::lock::fit(&index, &key), crate::lock::Fit::Wrong) {
+        return Err(Lost::WrongKey.into());
+    }
     seal_settings(home)?;
     crate::lock::sweep_cache(&home.join("Cache"), std::time::Duration::from_secs(6 * 3600));
     Ok(key)
+}
+
+/// Whether the index or one of its backups is here and locked.
+fn locked_data_in(home: &Path) -> bool {
+    let locked = |file: &Path| {
+        !crate::lock::is_plain(file) && std::fs::metadata(file).map(|meta| meta.len() > 0).unwrap_or(false)
+    };
+    if locked(&home.join("index.db")) {
+        return true;
+    }
+    std::fs::read_dir(home.join("Backups"))
+        .map(|entries| {
+            entries.flatten().any(|entry| entry.file_name().to_string_lossy().ends_with(".db") && locked(&entry.path()))
+        })
+        .unwrap_or(false)
 }
 
 /// The settings written in the clear by an earlier version (folder names, the door's token) are wrapped for this user
@@ -347,7 +435,7 @@ pub fn start_over_in(home: &Path) -> Result<PathBuf> {
     let folder = home.join(format!("Locked-{stamp}"));
     std::fs::create_dir_all(&folder)?;
     let settings_ok = crate::config::Config::read_from(&home.join("config.json")).is_ok();
-    let mut names = vec!["index.db", "index.db-wal", "index.db-shm", "key.bin", "Backups"];
+    let mut names = vec!["index.db", "index.db-wal", "index.db-shm", "key.bin", "key.copy.bin", "Backups"];
     if !settings_ok {
         names.push("config.json");
     }
@@ -416,8 +504,9 @@ mod tests {
         let first = ensure_in(home).unwrap();
         assert!(ensure_in(home).unwrap() == first);
         // A locked index (here: anything that is not a plain SQLite file) whose key file is gone.
-        std::fs::write(&index, vec![0x5au8; 8192]).unwrap();
+        drop(crate::store::Store::open_with(&index, Some(&first)).unwrap());
         std::fs::remove_file(home.join("key.bin")).unwrap();
+        std::fs::remove_file(home.join("key.copy.bin")).unwrap();
         let error = ensure_in(home).unwrap_err();
         assert!(matches!(error.downcast_ref::<Lost>(), Some(Lost::Missing)), "{error:#}");
         assert!(!home.join("key.bin").exists(), "a new key was made over a locked index");
@@ -431,6 +520,63 @@ mod tests {
         assert!(!index.exists() && !home.join("Backups").exists() && !home.join("Cache").join("thumbs").exists());
         let second = ensure_in(home).unwrap();
         assert!(second != first);
+    }
+
+    #[test]
+    fn the_key_survives_its_file_being_zeroed_deleted_or_garbled() {
+        let home = tempfile::tempdir().unwrap();
+        let home = home.path();
+        let (first, copy) = (ensure_in(home).unwrap(), home.join("key.copy.bin"));
+        assert!(copy.exists(), "no second copy of the key was written");
+        let whole = std::fs::read(home.join("key.bin")).unwrap();
+        assert_eq!(std::fs::read(&copy).unwrap(), whole);
+        // A locked index is here, so a missing key must never turn into a new one.
+        drop(crate::store::Store::open_with(&home.join("index.db"), Some(&first)).unwrap());
+        for damage in ["zeroed", "deleted", "garbled"] {
+            match damage {
+                "zeroed" => std::fs::write(home.join("key.bin"), vec![0u8; whole.len()]).unwrap(),
+                "deleted" => std::fs::remove_file(home.join("key.bin")).unwrap(),
+                _ => std::fs::write(home.join("key.bin"), b"EFFK1not a wrapped key at all").unwrap(),
+            }
+            assert!(ensure_in(home).unwrap() == first, "{damage}: another key came back");
+            assert_eq!(
+                std::fs::read(home.join("key.bin")).unwrap(),
+                whole,
+                "{damage}: the first file was not restored"
+            );
+        }
+        // The copy damaged: the first one is kept and the copy is made again.
+        std::fs::write(&copy, b"junk").unwrap();
+        assert!(ensure_in(home).unwrap() == first);
+        assert_eq!(std::fs::read(&copy).unwrap(), whole);
+        // Both gone: with a locked index here that is a lost key, as before.
+        std::fs::remove_file(home.join("key.bin")).unwrap();
+        std::fs::remove_file(&copy).unwrap();
+        assert!(matches!(ensure_in(home).unwrap_err().downcast_ref::<Lost>(), Some(Lost::Missing)));
+    }
+
+    #[test]
+    fn locked_backups_without_a_key_stop_a_new_key_too() {
+        let home = tempfile::tempdir().unwrap();
+        let home = home.path();
+        std::fs::create_dir_all(home.join("Backups")).unwrap();
+        std::fs::write(home.join("Backups").join("index-1.db"), vec![0x5au8; 8192]).unwrap();
+        assert!(matches!(ensure_in(home).unwrap_err().downcast_ref::<Lost>(), Some(Lost::Missing)));
+        assert!(!home.join("key.bin").exists(), "a new key was made beside locked backups");
+    }
+
+    #[test]
+    fn a_valid_key_that_is_not_for_this_index_says_so_and_moves_nothing() {
+        let home = tempfile::tempdir().unwrap();
+        let home = home.path();
+        let other = Key::random().unwrap();
+        drop(crate::store::Store::open_with(&home.join("index.db"), Some(&other)).unwrap());
+        let before = std::fs::read(home.join("index.db")).unwrap();
+        write_key(&home.join("key.bin"), &Key::random().unwrap()).unwrap();
+        let error = ensure_in(home).unwrap_err();
+        assert!(matches!(error.downcast_ref::<Lost>(), Some(Lost::WrongKey)), "{error:#}");
+        assert_eq!(std::fs::read(home.join("index.db")).unwrap(), before);
+        assert!(!home.join("Backups").exists());
     }
 
     #[test]
@@ -448,7 +594,7 @@ mod tests {
             .collect();
         assert!(keys.iter().all(|key| *key == keys[0]), "two different keys were made");
         assert!(read_key(&home.path().join("key.bin")).unwrap().unwrap() == keys[0]);
-        assert_eq!(std::fs::read_dir(home.path()).unwrap().count(), 1, "stray files were left");
+        assert_eq!(std::fs::read_dir(home.path()).unwrap().count(), 2, "stray files were left (key and its copy only)");
     }
 
     #[test]

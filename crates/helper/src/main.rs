@@ -368,7 +368,14 @@ fn main() {
     // Whatever reads or writes the index or the settings opens the vault first. A key that can't be had is said
     // plainly and nothing is touched: the app offers to read the files again.
     if !matches!(command, "model" | "files" | "pack" | "path" | "speed" | "speed-gpu" | "help") {
-        if let Err(error) = effodio_core::vault::ensure() {
+        // The app that already holds the key (Windows Hello kept it) puts it on the first line of the input.
+        let handed = arguments.iter().any(|argument| argument == effodio_core::vault::HANDOFF_FLAG);
+        let result = if handed {
+            effodio_core::vault::take_handoff(&mut std::io::stdin().lock())
+        } else {
+            effodio_core::vault::ensure()
+        };
+        if let Err(error) = result {
             emit(&json!({"event": "locked", "error": format!("{error:#}")}));
             std::process::exit(3);
         }

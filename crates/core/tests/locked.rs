@@ -368,6 +368,40 @@ fn a_backup_with_no_room_for_its_locked_copy_is_kept_and_main_index_unharmed() {
     assert_eq!(lock::plain_copies_left(&file), 1);
 }
 
+#[test]
+fn a_wrong_key_is_not_a_damaged_index_and_nothing_is_moved() {
+    let folder = tempfile::tempdir().unwrap();
+    let file = folder.path().join("index.db");
+    plain_index(&file, 20);
+    lock::upgrade(&file, &key()).unwrap();
+    let before = std::fs::read(&file).unwrap();
+    let wrong = Key::from_bytes([9u8; 32]);
+    let error = guard::open_guarded_with(&file, Some(&wrong)).err().expect("a wrong key must not open the index");
+    assert!(
+        matches!(error.downcast_ref::<effodio_core::vault::Lost>(), Some(effodio_core::vault::Lost::WrongKey)),
+        "{error:#}"
+    );
+    assert_eq!(std::fs::read(&file).unwrap(), before, "the index was changed");
+    assert_eq!(names(folder.path()), ["index.db"], "something was moved aside or made");
+}
+
+#[test]
+fn a_damaged_first_page_with_the_right_key_is_still_put_back_from_a_copy() {
+    let folder = tempfile::tempdir().unwrap();
+    let file = folder.path().join("index.db");
+    plain_index(&file, 20);
+    lock::upgrade(&file, &key()).unwrap();
+    guard::backup_if_due_with(&file, Duration::ZERO, Some(&key())).unwrap();
+    let mut bytes = std::fs::read(&file).unwrap();
+    for byte in &mut bytes[100..400] {
+        *byte ^= 0xa5;
+    }
+    std::fs::write(&file, bytes).unwrap();
+    let (_, recovery) = guard::open_guarded_with(&file, Some(&key())).unwrap();
+    assert!(recovery.unwrap().restored_from.is_some());
+    check_whole(&file, 20);
+}
+
 /// A number written by a program that was ended can be somebody else's now: a long-lived program of the same user.
 #[test]
 fn a_dead_owner_never_makes_the_window_wait_even_when_its_number_belongs_to_another_program_now() {

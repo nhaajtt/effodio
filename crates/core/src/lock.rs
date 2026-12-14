@@ -165,6 +165,63 @@ fn matches(plain: &Path, locked: &Path, key: &Key) -> Result<()> {
     Ok(())
 }
 
+/// How an index file stands to a key.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Fit {
+    /// The first page reads: the key is the right one (the file may still be damaged further in).
+    Fits,
+    /// The file looks whole but nothing in it, and in no backup, opens with this key: it is another key's index.
+    Wrong,
+    /// The file is cut, zeroed, or its key is proven by a backup: it is damaged.
+    Damaged,
+}
+
+fn schema_reads(file: &Path, key: &Key) -> Option<bool> {
+    let db = connect(file, OpenFlags::SQLITE_OPEN_READ_ONLY, Some(key)).ok()?;
+    match db.query_row("SELECT COUNT(*) FROM sqlite_master", [], |row| row.get::<_, i64>(0)) {
+        Ok(_) => Some(true),
+        Err(rusqlite::Error::SqliteFailure(error, _))
+            if matches!(error.code, rusqlite::ErrorCode::NotADatabase | rusqlite::ErrorCode::DatabaseCorrupt) =>
+        {
+            Some(false)
+        }
+        // Busy, no room, no rights: no verdict, and no reason to call it wrong.
+        Err(_) => None,
+    }
+}
+
+/// Tells a wrong key from a damaged file. A locked file shows nothing without its key, so: the first page reads (the
+/// key is right); else a file that is cut, not whole pages, or zeroed is damaged; else a copy in `Backups` that this key
+/// opens proves the key and so the damage; else the key is the wrong one. Used to decide before anything is moved.
+pub fn fit(file: &Path, key: &Key) -> Fit {
+    // An index from before the lock is not another key's: it is locked next.
+    if is_plain(file) {
+        return Fit::Fits;
+    }
+    match schema_reads(file, key) {
+        Some(true) | None => return Fit::Fits,
+        Some(false) => {}
+    }
+    use std::io::Read;
+    let length = std::fs::metadata(file).map(|meta| meta.len()).unwrap_or(0);
+    let mut head = [0u8; 16];
+    let readable = std::fs::File::open(file).and_then(|mut open| open.read_exact(&mut head)).is_ok();
+    if !readable || length < 4096 || !length.is_multiple_of(4096) || head.iter().all(|byte| *byte == 0) {
+        return Fit::Damaged;
+    }
+    let proven = std::fs::read_dir(crate::guard::backups_folder(file)).is_ok_and(|entries| {
+        entries.flatten().any(|entry| {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            name.starts_with("index-") && name.ends_with(".db") && schema_reads(&entry.path(), key) == Some(true)
+        })
+    });
+    if proven {
+        Fit::Damaged
+    } else {
+        Fit::Wrong
+    }
+}
+
 /// Whether `file` opens under `key` and checks out.
 pub fn opens_with(file: &Path, key: &Key) -> bool {
     let Ok(db) = connect(file, OpenFlags::SQLITE_OPEN_READ_ONLY, Some(key)) else { return false };
