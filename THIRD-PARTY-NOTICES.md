@@ -83,6 +83,9 @@ is turned on, from the address given.
 - **Whisper (small)**, for the words spoken in recordings: https://huggingface.co/ggerganov/whisper.cpp. The model
   is by OpenAI (MIT); it runs on whisper.cpp by Georgi Gerganov and contributors (MIT),
   https://github.com/ggml-org/whisper.cpp
+- **Silero VAD v5.1.2**, which finds where speech is so that silence and music are not turned into words:
+  https://huggingface.co/ggml-org/whisper-vad (revision 9ffd54a1e1ee413ddf265af9913beaf518d1639b, 885,098 bytes,
+  MIT). The model is by the Silero Team (https://github.com/snakers4/silero-vad); the ggml conversion is by ggml-org.
 - **YuNet** (finding faces, MIT) and **SFace** (telling them apart, Apache 2.0), from the OpenCV model zoo:
   https://huggingface.co/opencv/face_detection_yunet and https://huggingface.co/opencv/face_recognition_sface
 - **llama.cpp** programs, to run Gemma 3: https://github.com/ggml-org/llama.cpp (MIT).

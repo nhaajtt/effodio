@@ -50,8 +50,29 @@ const SPEECH: Kit = Kit {
             sha256: "1be3a9b2063867b937e64e2ec7483364a79917e157fa98c5d94b5c1fffea987b",
             programs: false,
         },
+        VAD,
     ],
 };
+
+/// Finds where speech is, so silence and music are never given to Whisper (which writes words for them).
+const VAD: Part = Part {
+    name: "ggml-silero-v5.1.2.bin",
+    url: "https://huggingface.co/ggml-org/whisper-vad/resolve/9ffd54a1e1ee413ddf265af9913beaf518d1639b/ggml-silero-v5.1.2.bin",
+    bytes: 885_098,
+    sha256: "29940d98d42b91fbd05ce489f3ecf7c72f0a42f027e4875919a28fb4c04ea2cf",
+    programs: false,
+};
+
+/// The speech finder's file, when it is there and whole. A kit installed before it existed gets it the next time
+/// recordings are read; without it Whisper still works, as before.
+fn vad_file() -> Option<PathBuf> {
+    let target = config::models_folder().join(VAD.name);
+    let wanted = crate::fetch::Wanted { name: VAD.name, bytes: VAD.bytes, sha256: VAD.sha256, origin: VAD.url };
+    if !crate::fetch::intact(&target, &wanted, &mut |_| {}).unwrap_or(false) {
+        crate::fetch::obtain(&wanted, &target, &mut |_| {}).ok()?;
+    }
+    Some(target)
+}
 
 const ANSWERS: Kit = Kit {
     name: "answers",
@@ -188,6 +209,7 @@ pub fn what(name: &str) -> &'static str {
         }
         "whisper-bin-x64.zip" => "whisper.cpp b5454 (ggml.ai, MIT): the program that turns speech into text",
         "ggml-small.bin" => "Whisper small (OpenAI, MIT): the speech-to-text model",
+        "ggml-silero-v5.1.2.bin" => "Silero VAD v5.1.2 (Silero Team, MIT): finds speech, so silence and music are not transcribed",
         "llama-b12283-bin-win-cpu-x64.zip" => "llama.cpp b12283 for CPUs (ggml.ai, MIT): runs the answers model",
         "gemma-3-4b-it-Q4_K_M.gguf" => {
             "Gemma 3 4B instruct (Google DeepMind, Gemma terms, ai.google.dev/gemma/terms): answers questions about your files"
@@ -282,6 +304,14 @@ pub fn prepare(store: &Store) -> Result<()> {
 }
 
 /// What was said in a recording: (from, to, words), in seconds.
+/// Whisper's own speech finder, when its file is there: only the stretches with speech in them are transcribed.
+fn vad_args() -> Vec<std::ffi::OsString> {
+    match vad_file() {
+        Some(file) => vec!["--vad".into(), "--vad-model".into(), file.into_os_string()],
+        None => Vec::new(),
+    }
+}
+
 fn listen(kit: &Kit, path: &Path) -> Result<Vec<(f64, f64, String)>> {
     let ffmpeg = effodio_core::readers::media::ffmpeg().ok_or_else(|| anyhow!("FFmpeg isn't installed"))?;
     let folder = config::cache_folder().join("speech");
@@ -304,7 +334,9 @@ fn listen(kit: &Kit, path: &Path) -> Result<Vec<(f64, f64, String)>> {
         .arg(model(kit).unwrap_or_default())
         .arg("-f")
         .arg(&wave)
-        .args(["-l", "auto", "-oj", "-np", "-t", &threads(), "-of"])
+        .args(["-l", "auto", "-oj", "-np", "-t", &threads()])
+        .args(vad_args())
+        .arg("-of")
         .arg(&base)
         .stdout(Stdio::null())
         .status();
@@ -555,6 +587,28 @@ pub fn handle(request: &Value) -> Option<Result<Value>> {
             Ok(json!({}))
         })()),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod speech_tests {
+    use super::*;
+
+    /// Silence, hiss and music must give no words; speech, alone or after silence, must. Needs the speech kit and
+    /// clips (made by bench/speech_clips.py): run with `-- --ignored`, with EFFODIO_MODELS and EFFODIO_SPEECH_CLIPS set.
+    #[test]
+    #[ignore]
+    fn silence_and_music_are_not_transcribed() {
+        let clips = PathBuf::from(std::env::var("EFFODIO_SPEECH_CLIPS").expect("EFFODIO_SPEECH_CLIPS"));
+        for quiet in ["silence", "hiss", "music"] {
+            let heard = listen(&SPEECH, &clips.join(format!("{quiet}.wav"))).unwrap();
+            assert!(heard.is_empty(), "{quiet}: {heard:?}");
+        }
+        for spoken in ["speech", "mixed"] {
+            let heard = listen(&SPEECH, &clips.join(format!("{spoken}.wav"))).unwrap();
+            let all: String = heard.iter().map(|(_, _, words)| words.to_lowercase()).collect();
+            assert!(all.contains("ferry") && all.contains("coat"), "{spoken}: {heard:?}");
+        }
     }
 }
 
