@@ -393,3 +393,32 @@ mod scope {
         }
     }
 }
+
+#[test]
+fn a_secret_name_below_a_granted_folder_gives_nothing_and_a_grant_holding_a_closed_place_is_refused() {
+    let me = profile();
+    let folder = me.join("Documents").join("Project");
+    for name in [".ssh", ".aws", "KeePass"] {
+        fs::create_dir_all(folder.join(name)).unwrap();
+        fs::write(folder.join(name).join("config"), "host").unwrap();
+    }
+    fs::write(folder.join("plain.txt"), "plain").unwrap();
+    let assistant = given(&folder, 1);
+    let guard = Guard::current();
+    let plain_file = folder.join("plain.txt").to_string_lossy().into_owned();
+    assert!(assistants::judge_with(&plain_file, &assistant, false, &guard).is_ok(), "the honest file is still given");
+    for name in [".ssh", ".aws", "KeePass"] {
+        let file = folder.join(name).join("config").to_string_lossy().into_owned();
+        assert_eq!(assistants::judge_with(&file, &assistant, false, &guard), Err(Denied), "{name}");
+        assert!(assistants::hold(&file, &assistant, &guard).is_err(), "{name}");
+        let dir = folder.join(name).to_string_lossy().into_owned();
+        assert_eq!(assistants::judge_with(&dir, &assistant, true, &guard), Err(Denied), "{name} as a folder");
+    }
+    // AppData moved to another drive: a grant that holds it is refused, one beside it is not.
+    let guard =
+        Guard { profile: vec!["c:\\users\\anna".into()], closed: vec!["d:\\moved\\appdata".into()], own: vec![] };
+    assert!(guard.refusal(Path::new("D:\\moved")).is_some());
+    assert!(guard.refusal(Path::new("D:\\moved\\appdata\\x")).is_some());
+    assert_eq!(guard.refusal(Path::new("D:\\moved-notes")), None);
+    assert_eq!(guard.refusal(Path::new("D:\\moved\\other")), None);
+}

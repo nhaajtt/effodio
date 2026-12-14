@@ -168,7 +168,8 @@ impl Guard {
         if names.len() <= 1 || self.profile.is_empty() {
             return Some(TOO_WIDE);
         }
-        if self.profile.iter().any(|p| holds(&names, &parts(p))) || self.closed.iter().any(|c| holds(&parts(c), &names))
+        if self.profile.iter().any(|p| holds(&names, &parts(p)))
+            || self.closed.iter().any(|c| holds(&parts(c), &names) || holds(&names, &parts(c)))
         {
             return Some(TOO_WIDE);
         }
@@ -178,6 +179,11 @@ impl Guard {
             return Some(A_SECRET);
         }
         None
+    }
+
+    /// Whether a name that holds secrets stands anywhere in the real path of a file or folder below a grant.
+    pub fn secret_in(&self, real: &Path) -> bool {
+        parts(&plain(real)).iter().any(|n| SECRET_NAMES.contains(&n.as_str()))
     }
 }
 
@@ -333,7 +339,7 @@ pub fn judge_with(
 fn inside(real: &Path, assistant: &Assistant, guard: &Guard) -> bool {
     assistant.folders.iter().any(|folder| {
         let Ok(now) = std::fs::canonicalize(folder) else { return false };
-        plain(&now) == *folder && guard.refusal(&now).is_none() && under(real, &now)
+        plain(&now) == *folder && guard.refusal(&now).is_none() && under(real, &now) && !guard.secret_in(real)
     })
 }
 

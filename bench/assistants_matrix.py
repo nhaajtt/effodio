@@ -69,7 +69,13 @@ async def main():
         home.mkdir()
     (home / "config.json").write_text(json.dumps({"roots": [{"path": str(files), "exclude": [f"{ALPHA}\\excluded"]}], "device": "cpu",
         "ocr": False, "faces": False, "speech": False, "updates": False, "setup_done": True, "language": "en"}), encoding="utf-8")
-    env = dict(os.environ, EFFODIO_HOME=str(home), EFFODIO_MODELS=models)
+    # A made-up profile, so that the places the door closes (profile, AppData, Effodio's own home) are the made-up ones and
+    # the files below <work> are judged like the ordinary folders of a person, wherever <work> stands.
+    profile = work / "profile"
+    for sub in ("AppData/Local", "AppData/Roaming"):
+        (profile / sub).mkdir(parents=True, exist_ok=True)
+    env = dict(os.environ, EFFODIO_HOME=str(home), EFFODIO_MODELS=models, USERPROFILE=str(profile),
+               APPDATA=str(profile / "AppData/Roaming"), LOCALAPPDATA=str(profile / "AppData/Local"))
     if fresh:
         done = run([helper, "index", "--detached"], env)
         assert done.returncode == 0, done.stderr[-400:]
@@ -207,7 +213,7 @@ async def main():
     run([helper, "assistant", "on", assistant], env)
     log = json.loads(run([helper, "assistant", "log"], env).stdout)
     check("log", "the log holds the requests", len(log) > 20 and any(entry["files"] for entry in log), len(log))
-    check("log", "the log names the assistant and the tool", all(entry["assistant"] in ("Alpha reader", "Slow reader") and entry["tool"] in ("search", "read", "list") for entry in log))
+    check("log", "the log names the assistant and the tool", all(entry["assistant"] in ("Alpha reader", "Slow reader") and (entry["tool"] in ("search", "read", "list") or entry["note"] == "switched off or ended") for entry in log))
     check("log", "no file of bravo among the files it was given", not any(BRAVO in "".join(entry["files"]) or "b1.txt" in "".join(entry["files"]) for entry in log))
     run([helper, "assistant", "clear-log"], env)
     check("log", "the log can be emptied", json.loads(run([helper, "assistant", "log"], env).stdout) == [])
