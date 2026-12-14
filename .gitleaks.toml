@@ -1,0 +1,16 @@
+# The secret scanner's own rules, with one exception: the made-up values that the tests of
+# Exposed plant to see whether it finds them. Only these values, and only in these two files;
+# anything else in them, and these values anywhere else, is still reported.
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "made-up secrets in the tests of Exposed"
+condition = "AND"
+paths = ['''^bench/exposed_planted\.py$''', '''^crates/core/tests/exposed\.rs$''']
+regexes = [
+    '''^Quartzite-Lantern-7791$''',
+    '''^ghp_Wq3nT8vLx2RkB7sYd4PzJm9HcF5uAe6GoXiN$''',
+    '''^sk_test_4eC39HqLyjWDarjtT1zdp7dc$''',
+    '''^-----BEGIN RSA PRIVATE KEY-----\\n\{\}\\n-----END RSA PRIVATE KEY-----''',
+]
