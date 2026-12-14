@@ -544,6 +544,19 @@ impl Session {
                 }
                 Ok(json!({"path": target}))
             }
+            // What was made by hand, to a file locked by a passphrase, and back.
+            "keep_export" => {
+                let file = request["file"].as_str().ok_or_else(|| anyhow!("keep_export needs a file"))?;
+                let phrase = request["passphrase"].as_str().ok_or_else(|| anyhow!("keep_export needs a passphrase"))?;
+                crate::keep::export(&self.searcher.store.db, &Config::load(), phrase, Path::new(file))
+            }
+            "keep_import" => {
+                let file = request["file"].as_str().ok_or_else(|| anyhow!("keep_import needs a file"))?;
+                let phrase = request["passphrase"].as_str().ok_or_else(|| anyhow!("keep_import needs a passphrase"))?;
+                let done = crate::keep::import(&self.searcher.store.db, phrase, Path::new(file))?;
+                self.searcher.reload_people();
+                Ok(done)
+            }
             "config" => {
                 self.config = Config::load();
                 Ok(json!({}))

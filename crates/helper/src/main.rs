@@ -10,6 +10,7 @@
 
 mod faces;
 mod fetch;
+mod keep;
 mod kits;
 mod model;
 #[cfg(windows)]
