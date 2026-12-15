@@ -299,8 +299,11 @@ fn what_search_gives_for_alpha_does_not_depend_on_what_bravo_holds() {
         let mut text = String::new();
         for query in ["garden quince", A_WORD, "garden notes", "quince"] {
             let (found, _) = door.tool("search", json!({"query": query, "limit": 10}));
-            // The two worlds are in different folders; the names of the folders are all that may differ.
-            text.push_str(&found.replace(&*world.alpha.to_string_lossy(), "ALPHA"));
+            // The two worlds are in different folders; the names of the folders are all that may differ. The door gives
+            // the real name of a folder, which may not be the one it was made with (C:\\Users\\RUNNER~1).
+            let alpha = effodio_core::assistants::plain(&std::fs::canonicalize(&world.alpha).unwrap());
+            assert!(!found.contains("a0.txt") || found.contains(&alpha), "{alpha} is not how {found} names it");
+            text.push_str(&found.replace(&alpha, "ALPHA"));
         }
         answers.push(text);
     }
