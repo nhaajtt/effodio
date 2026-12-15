@@ -30,11 +30,11 @@ use windows_sys::Win32::System::JobObjects::{
 };
 use windows_sys::Win32::System::Pipes::CreatePipe;
 use windows_sys::Win32::System::Threading::{
-    CreateProcessW, DeleteProcThreadAttributeList, GetExitCodeProcess, GetProcessId, InitializeProcThreadAttributeList,
-    ResumeThread, TerminateProcess, UpdateProcThreadAttribute, WaitForSingleObject, CREATE_SUSPENDED, DETACHED_PROCESS,
-    EXTENDED_STARTUPINFO_PRESENT, PROCESS_INFORMATION, PROC_THREAD_ATTRIBUTE_CHILD_PROCESS_POLICY,
-    PROC_THREAD_ATTRIBUTE_HANDLE_LIST, PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES, STARTF_USESTDHANDLES,
-    STARTUPINFOEXW,
+    CreateMutexW, CreateProcessW, DeleteProcThreadAttributeList, GetExitCodeProcess, GetProcessId,
+    InitializeProcThreadAttributeList, ReleaseMutex, ResumeThread, TerminateProcess, UpdateProcThreadAttribute,
+    WaitForSingleObject, CREATE_SUSPENDED, DETACHED_PROCESS, EXTENDED_STARTUPINFO_PRESENT, PROCESS_INFORMATION,
+    PROC_THREAD_ATTRIBUTE_CHILD_PROCESS_POLICY, PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
+    PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES, STARTF_USESTDHANDLES, STARTUPINFOEXW,
 };
 
 /// `PROCESS_CREATION_CHILD_PROCESS_RESTRICTED`: the program may not start another process.
@@ -100,9 +100,40 @@ fn icacls(target: &str, args: &[&str]) -> io::Result<()> {
     }
 }
 
+/// Making the container and giving it its rights is done by one program at a time on the whole computer (a named lock),
+/// and by one thread at a time within it: two of them making the same profile and changing the same file's rights at the
+/// same moment make Windows answer "file not found" or "catastrophic failure".
+static ONE_AT_A_TIME: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 impl Container {
-    /// A new identity named for this process, with the right to read and run `program` and the libraries beside it.
+    /// The container for this program, with the right to read and run `program` and the libraries beside it.
     pub fn new(program: &Path) -> io::Result<Container> {
+        let _inside = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+        let name = wide("Local\\effodio.reader.container");
+        // SAFETY: a NUL-terminated name and no security attributes: a lock any program of this user can take.
+        let lock = Owned::new(unsafe { CreateMutexW(null(), FALSE, name.as_ptr()) })?;
+        // SAFETY: the handle is live; waiting at most a minute, the end of an abandoned lock counts as taken.
+        unsafe { WaitForSingleObject(lock.0, 60_000) };
+        let mut last = None;
+        for _ in 0..5 {
+            match Container::make(program) {
+                Ok(container) => {
+                    // SAFETY: this thread took the lock above.
+                    unsafe { ReleaseMutex(lock.0) };
+                    return Ok(container);
+                }
+                Err(error) => {
+                    last = Some(error);
+                    std::thread::sleep(std::time::Duration::from_millis(200));
+                }
+            }
+        }
+        // SAFETY: as above.
+        unsafe { ReleaseMutex(lock.0) };
+        Err(last.unwrap_or_else(|| io::Error::other("the container could not be made")))
+    }
+
+    fn make(program: &Path) -> io::Result<Container> {
         let name = wide(NAME);
         let mut sid: PSID = null_mut();
         // SAFETY: `name` is NUL-terminated and outlives the call; no capability is asked for (null, 0), so the
