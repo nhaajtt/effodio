@@ -89,6 +89,17 @@ impl Door {
     /// How long a token works.
     pub const TOKEN_DAYS: u64 = 90;
 
+    /// A token that has no date (one made by an older version, which never wrote it down) gets `now` as its date, so
+    /// that it ends after `TOKEN_DAYS` like any other. Returns whether it was dated just now.
+    pub fn dated(&mut self, now: u64) -> bool {
+        if self.token_made == 0 && !self.token.is_empty() {
+            self.token_made = now;
+            true
+        } else {
+            false
+        }
+    }
+
     /// The token has been in use for longer than it may be.
     pub fn expired(&self, now: u64) -> bool {
         self.token_made != 0 && now > self.token_made + Door::TOKEN_DAYS * 86_400
@@ -149,6 +160,10 @@ pub struct Config {
     pub speech: bool,
     #[serde(default)]
     pub door: Door,
+    /// Said in the window when the settings file could not be read and the one before it was used instead. Never
+    /// written to the file.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub restored_notice: Option<String>,
 }
 
 /// `rules::Custom`, under a name that reads well in the settings file.
@@ -179,8 +194,8 @@ impl Config {
         }
     }
 
-    /// The settings, or the defaults if they can't be read, so the app still starts. A damaged file is kept beside
-    /// it (`config.json.unreadable`) before anything can save over it.
+    /// The settings, or the one saved before them, or the defaults if neither can be read, so the app still starts. A
+    /// damaged file is kept beside it (`config.json.unreadable`) before anything can save over it.
     pub fn load_from(file: &Path) -> Config {
         // Another part of Effodio may be sealing or saving the file at this very moment, and Windows then refuses the
         // read for a few milliseconds: a file is damaged only if it stays unreadable.
@@ -194,7 +209,17 @@ impl Config {
         }
         read.unwrap_or_else(|_| {
             let _ = std::fs::copy(file, file.with_extension("json.unreadable"));
-            Config::default()
+            let previous = file.with_extension("json.previous");
+            match Config::read_from(&previous).ok().filter(|_| previous.exists()) {
+                Some(mut before) => {
+                    before.restored_notice = Some(
+                        "Your settings file could not be read, so Effodio is using the settings you had before your last change. The unreadable file is kept as config.json.unreadable."
+                            .into(),
+                    );
+                    before
+                }
+                None => Config::default(),
+            }
         })
     }
 
@@ -208,16 +233,28 @@ impl Config {
         Config::load_from(&config_file())
     }
 
-    /// Written to a temporary file first, so a crash never leaves half a settings file.
+    /// Written whole to a temporary file and flushed to the disk before it takes the place of the settings file, so that
+    /// a crash or a power cut leaves the old file or the new one, never an empty one. The file it replaces is kept as
+    /// `config.json.previous` (when it was readable), and used if the new one can't be read.
     pub fn save_to(&self, file: &Path) -> Result<()> {
         if let Some(folder) = file.parent() {
             std::fs::create_dir_all(folder)?;
         }
         let temporary = file.with_extension("json.tmp");
-        let json = serde_json::to_vec_pretty(self)?;
+        let mut clean = self.clone();
+        clean.restored_notice = None;
+        let json = serde_json::to_vec_pretty(&clean)?;
         // Folder names and the door's token are private: with the vault open they are written wrapped for this user.
         let bytes = if crate::vault::active() { crate::vault::seal(&json)? } else { json };
-        std::fs::write(&temporary, bytes)?;
+        {
+            use std::io::Write;
+            let mut written = std::fs::File::create(&temporary)?;
+            written.write_all(&bytes)?;
+            written.sync_all()?;
+        }
+        if Config::read_from(file).is_ok() && file.exists() {
+            let _ = std::fs::copy(file, file.with_extension("json.previous"));
+        }
         std::fs::rename(&temporary, file)?;
         Ok(())
     }
@@ -302,8 +339,65 @@ mod tests {
         // says it's broken, so nothing acts on the defaults' empty list of folders.
         std::fs::write(&file, "{ not json").unwrap();
         assert!(Config::read_from(&file).is_err());
+        // The settings saved before the last change are used, and the window is told.
+        let restored = Config::load_from(&file);
+        assert!(restored.restored_notice.is_some());
+        assert_eq!(restored.roots.len(), 1);
+        // With none of them to fall back on, the defaults.
+        std::fs::remove_file(file.with_extension("json.previous")).unwrap();
         assert_eq!(Config::load_from(&file), Config::default());
         assert_eq!(std::fs::read_to_string(file.with_extension("json.unreadable")).unwrap(), "{ not json");
         assert_eq!(Config::read_from(&folder.path().join("none.json")).unwrap(), Config::default());
+    }
+
+    #[test]
+    fn a_settings_file_that_a_power_cut_emptied_is_replaced_by_the_one_before() {
+        let folder = tempfile::tempdir().unwrap();
+        let file = folder.path().join("config.json");
+        let mut config = Config { accent: "navy".into(), ..Default::default() };
+        config.save_to(&file).unwrap();
+        config.accent = "violet".into();
+        config.save_to(&file).unwrap();
+        // The file the second save wrote was whole; the one before it is kept beside it.
+        assert_eq!(Config::read_from(&file.with_extension("json.previous")).unwrap().accent, "navy");
+        assert!(!file.with_extension("json.tmp").exists(), "the temporary file was left behind");
+        // A power cut leaves a file with nothing in it (what a write that was never flushed looks like).
+        std::fs::write(&file, b"").unwrap();
+        let loaded = Config::load_from(&file);
+        assert_eq!(loaded.accent, "navy", "the settings before the last change were not used");
+        assert!(loaded.restored_notice.as_deref().is_some_and(|text| text.contains("before your last change")));
+        // Saving never writes the notice into the file.
+        loaded.save_to(&file).unwrap();
+        assert!(!std::fs::read_to_string(&file).unwrap().contains("restored_notice"));
+        assert!(Config::load_from(&file).restored_notice.is_none());
+    }
+
+    #[test]
+    fn a_damaged_settings_file_never_replaces_the_good_one_kept_before() {
+        let folder = tempfile::tempdir().unwrap();
+        let file = folder.path().join("config.json");
+        let mut config = Config { accent: "navy".into(), ..Default::default() };
+        config.save_to(&file).unwrap();
+        config.accent = "violet".into();
+        config.save_to(&file).unwrap();
+        std::fs::write(&file, "{ damaged").unwrap();
+        config.accent = "gold".into();
+        config.save_to(&file).unwrap();
+        // The damaged file was not copied over the good one that was kept.
+        assert_eq!(Config::read_from(&file.with_extension("json.previous")).unwrap().accent, "navy");
+    }
+
+    #[test]
+    fn a_token_without_a_date_is_dated_when_first_seen_and_then_ends() {
+        let mut old = Door { enabled: true, port: 47_600, token: "a".repeat(64), token_made: 0 };
+        assert!(!old.expired(1_000_000_000_000), "an undated token never ends");
+        assert!(old.dated(1_800_000_000));
+        assert_eq!(old.token_made, 1_800_000_000);
+        assert!(!old.dated(1_900_000_000), "it is dated once");
+        assert!(!old.expired(1_800_000_000 + 89 * 86_400));
+        assert!(old.expired(1_800_000_000 + 91 * 86_400));
+        // No token, nothing to date.
+        let mut none = Door::default();
+        assert!(!none.dated(5));
     }
 }

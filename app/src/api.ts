@@ -82,6 +82,8 @@ export interface Config {
   paused: boolean;
   setup_done: boolean;
   door: { enabled: boolean; port: number; token: string; token_made: number };
+  /** Set when the settings file could not be read and the one before it was used instead. */
+  restored_notice?: string;
 }
 
 export interface IndexState {

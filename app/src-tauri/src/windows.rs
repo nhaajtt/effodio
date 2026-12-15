@@ -145,7 +145,16 @@ pub(crate) fn apply(app: &AppHandle, settings: &Config, before: Option<&Config>)
         let mut slot = shared.door.lock().unwrap();
         *slot = None; // the old one stops listening when dropped
         if settings.door.enabled {
-            *slot = door::Door::open(app.clone(), &settings.door).ok();
+            // A token from an older version has no date: it gets today's, so that it ends after 90 days.
+            let mut door = settings.door.clone();
+            let now =
+                std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+            if door.dated(now) {
+                let mut whole = settings.clone();
+                whole.door = door.clone();
+                let _ = whole.save();
+            }
+            *slot = door::Door::open(app.clone(), &door).ok();
         }
     }
     if before.is_none_or(|old| old.hotkey != settings.hotkey) {

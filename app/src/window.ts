@@ -50,6 +50,7 @@ export async function mountWindow(root: HTMLElement): Promise<void> {
   let facesOn = !!settings.faces;
   const appWindow = getCurrentWindow();
   const field = Field.make();
+  if (settings.restored_notice) toast(settings.restored_notice, 12000);
   // 0.5 could download a 2.5 GB chat model for answers. This version doesn't use it: the person is told, then the space
   // comes back.
   void (async () => {
