@@ -45,19 +45,33 @@ fn pdf_without_text() -> Vec<u8> {
     out
 }
 
+/// Whether this Windows can read the words in a picture at all (it needs a language installed for it).
+fn windows_reads_words() -> bool {
+    winrt::ocr(&effodio_core::readers::Picture { width: 64, height: 64, rgb: vec![255; 64 * 64 * 3] }).is_ok()
+}
+
 #[test]
 fn a_picture_only_windows_can_open_is_decoded_and_read_by_the_reader() {
     reader();
+    // The same pixels as Windows gives in this process: the container changes nothing about what is seen. A Windows
+    // without the AV1 codec (a build machine) cannot open the file anywhere, and then there is nothing to compare.
+    let Ok(direct) = winrt::decode(&avif(), 4096) else {
+        eprintln!("skipped: this Windows has no codec for AVIF");
+        return;
+    };
     let started = sandbox::started();
     let (picture, _, words) = images::load_with_words(&avif(), true).expect("the reader did not give the picture");
     assert_eq!((picture.width, picture.height), (960, 240));
-    // The words came from the reader, not from this process.
-    let words = words.expect("the words were left to this process").expect("the reader could not read the words");
-    assert!(words.to_lowercase().contains("lanternfish"), "the words in the picture: {words:?}");
-    assert!(sandbox::started() > started, "no reader was started for the picture");
-    // The same pixels as Windows gives in this process: the container changes nothing about what is seen.
-    let direct = winrt::decode(&avif(), 4096).unwrap();
     assert_eq!(direct.rgb, picture.rgb);
+    assert!(sandbox::started() > started, "no reader was started for the picture");
+    // The words came from the reader, not from this process.
+    let words = words.expect("the words were left to this process");
+    if windows_reads_words() {
+        let words = words.expect("the reader could not read the words");
+        assert!(words.to_lowercase().contains("lanternfish"), "the words in the picture: {words:?}");
+    } else {
+        assert!(words.is_err(), "the reader read words that this Windows cannot read: {words:?}");
+    }
 }
 
 #[test]
@@ -76,6 +90,6 @@ fn pages_of_a_pdf_are_drawn_and_read_by_the_reader() {
     assert!(picture.width > 0 && picture.rgb.len() == picture.width * picture.height * 3);
     // The black square is on it.
     assert!(picture.rgb.iter().step_by(3).any(|value| *value < 40));
-    assert!(matches!(words, Some(Ok(_))), "the words of the page: {words:?}");
+    assert_eq!(matches!(words, Some(Ok(_))), windows_reads_words(), "the words of the page: {words:?}");
     assert!(sandbox::started() > 0, "no reader was started");
 }
