@@ -361,6 +361,25 @@ pub fn listen_all(store: &mut Store, stop: &AtomicBool) -> Result<usize> {
     if waiting.is_empty() {
         return Ok(0);
     }
+    // Speech goes one file at a time: a mark left by a run that died is the file that did it, and it is left out.
+    for culprit in store.take_extra("speech")? {
+        if let Some((_, _, mtime, _)) = waiting.iter().find(|(file, ..)| *file == culprit) {
+            store.db.execute("INSERT OR REPLACE INTO speech_scans(file, mtime) VALUES(?, ?)", (culprit, mtime))?;
+            emit(&json!({"event": "note", "note": "a recording that stopped the speech search was left out"}));
+        }
+    }
+    let waiting: Vec<_> = waiting
+        .into_iter()
+        .filter(|(file, _, mtime, _)| {
+            !store
+                .db
+                .query_row("SELECT mtime FROM speech_scans WHERE file = ?", [file], |row| row.get::<_, f64>(0))
+                .is_ok_and(|seen| seen == *mtime)
+        })
+        .collect();
+    if waiting.is_empty() {
+        return Ok(0);
+    }
     emit(&json!({"event": "deepening", "total": waiting.len()}));
     let mut done = 0;
     for (file, path, mtime, size) in &waiting {
@@ -368,7 +387,9 @@ pub fn listen_all(store: &mut Store, stop: &AtomicBool) -> Result<usize> {
             break;
         }
         emit(&json!({"event": "file", "done": done, "total": waiting.len(), "path": path}));
+        store.start_extra("speech", &[*file])?;
         let listened = listen(&SPEECH, Path::new(path));
+        store.done_extra("speech", &[*file])?;
         let failed =
             listened.as_ref().err().map(|error| format!("what is said in it could not be written down ({error})"));
         let said = listened.unwrap_or_default();

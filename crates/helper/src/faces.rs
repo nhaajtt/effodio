@@ -122,13 +122,33 @@ pub fn scan(store: &mut Store, stop: &AtomicBool) -> Result<usize> {
     if waiting.is_empty() {
         return Ok(0);
     }
+    // A run that died while it was on these pictures leaves their marks. One picture alone is the one that did it and
+    // is left out; several went together, so each is tried alone first, and the one that does it again is then alone.
+    let suspects = store.take_extra("faces")?;
+    let (waiting, batches) = if let [culprit] = suspects.as_slice() {
+        store.db.execute("INSERT OR IGNORE INTO face_scans(file) VALUES(?)", [culprit])?;
+        emit(&json!({"event": "note", "note": "a picture that stopped the face search was left out"}));
+        let rest: Vec<(i64, String)> = waiting.into_iter().filter(|(id, _)| id != culprit).collect();
+        let batches = rest.chunks(32).map(<[_]>::to_vec).collect::<Vec<_>>();
+        (rest, batches)
+    } else {
+        let (alone, rest): (Vec<_>, Vec<_>) = waiting.iter().cloned().partition(|(id, _)| suspects.contains(id));
+        let mut batches: Vec<Vec<(i64, String)>> = alone.into_iter().map(|one| vec![one]).collect();
+        batches.extend(rest.chunks(32).map(<[_]>::to_vec));
+        (waiting, batches)
+    };
+    if batches.is_empty() {
+        return Ok(0);
+    }
     let faces = Faces::open(&config::models_folder())?;
     emit(&json!({"event": "deepening", "total": waiting.len()}));
     let mut done = 0;
-    for batch in waiting.chunks(32) {
+    for batch in &batches {
         if stop.load(Ordering::Relaxed) {
             break;
         }
+        let marked: Vec<i64> = batch.iter().map(|(id, _)| *id).collect();
+        store.start_extra("faces", &marked)?;
         let found: Vec<(i64, Vec<effodio_faces::Face>)> = std::thread::scope(|scope| {
             let workers: Vec<_> = batch
                 .chunks(batch.len().div_ceil(8).max(1))
@@ -148,6 +168,7 @@ pub fn scan(store: &mut Store, stop: &AtomicBool) -> Result<usize> {
                 .collect();
             workers.into_iter().flat_map(|worker| worker.join().unwrap_or_default()).collect()
         });
+        store.done_extra("faces", &marked)?;
         let change = store.db.transaction()?;
         for (file, seen) in &found {
             for face in seen {

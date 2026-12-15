@@ -117,6 +117,9 @@ pub struct Store {
     pub file: PathBuf,
 }
 
+/// How the words for the person begin when a run died while it was reading a file.
+pub const CRASHED_START: &str = "Effodio stopped while it was reading this file";
+
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT);
 CREATE TABLE IF NOT EXISTS files(
@@ -150,6 +153,10 @@ CREATE INDEX IF NOT EXISTS segments_file ON segments(file);
 CREATE VIRTUAL TABLE IF NOT EXISTS fts USING fts5(
     name, body, original UNINDEXED, tokenize = 'porter unicode61 remove_diacritics 2'
 );
+-- The file the helper is reading right now. A row found at the start of a run belongs to a run that died on it.
+CREATE TABLE IF NOT EXISTS reading(file INTEGER PRIMARY KEY REFERENCES files(id) ON DELETE CASCADE, started REAL NOT NULL);
+-- The same for what is read after the first pass (faces, speech): which of them the helper was on.
+CREATE TABLE IF NOT EXISTS reading_extra(what TEXT NOT NULL, file INTEGER NOT NULL, PRIMARY KEY(what, file));
 CREATE TABLE IF NOT EXISTS collections(
     id INTEGER PRIMARY KEY, name TEXT NOT NULL, query TEXT NOT NULL, created REAL NOT NULL
 );
@@ -637,12 +644,73 @@ impl Store {
         Ok(())
     }
 
+    /// Leaves a mark that the helper starts on this file. It stays until `done_reading`: a run that dies in the
+    /// middle of the file (a decoder that crashes, memory that runs out) leaves it for the next run to find.
+    pub fn start_reading(&self, file: i64) -> Result<()> {
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs_f64());
+        self.db
+            .execute("INSERT OR REPLACE INTO reading(file, started) VALUES(?, ?)", params![file, now.unwrap_or(0.0)])?;
+        Ok(())
+    }
+
+    /// The helper is through with this file, whatever came of it.
+    pub fn done_reading(&self, file: i64) -> Result<()> {
+        self.db.execute("DELETE FROM reading WHERE file = ?", [file])?;
+        Ok(())
+    }
+
+    /// Marks found at the start of a run are files an earlier run died on: each becomes "could not be read", with the
+    /// reason, and is left alone until it changes. Returns the paths and the reason given.
+    pub fn settle_unfinished(&self) -> Result<Vec<(String, String)>> {
+        let mut select =
+            self.db.prepare("SELECT files.id, files.path FROM reading JOIN files ON files.id = reading.file")?;
+        let found: Vec<(i64, String)> =
+            select.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?.collect::<rusqlite::Result<_>>()?;
+        drop(select);
+        let reason = format!(
+            "{CRASHED_START} and the program ended in the middle of it, so the file is left out until it changes."
+        );
+        let mut settled = Vec::new();
+        for (id, path) in found {
+            self.fail(id, &reason)?;
+            settled.push((path, reason.clone()));
+        }
+        self.db.execute("DELETE FROM reading", [])?;
+        Ok(settled)
+    }
+
+    /// The same mark for work that comes after the first pass (`what`: "faces", "speech"), for the files it is on.
+    pub fn start_extra(&self, what: &str, files: &[i64]) -> Result<()> {
+        for file in files {
+            self.db.execute("INSERT OR IGNORE INTO reading_extra(what, file) VALUES(?, ?)", params![what, file])?;
+        }
+        Ok(())
+    }
+
+    pub fn done_extra(&self, what: &str, files: &[i64]) -> Result<()> {
+        for file in files {
+            self.db.execute("DELETE FROM reading_extra WHERE what = ? AND file = ?", params![what, file])?;
+        }
+        Ok(())
+    }
+
+    /// The files an earlier run died on while doing `what`, and the marks are taken away. When one file stands alone
+    /// the run was on that file alone; when there are several they went together, and the culprit is not known yet.
+    pub fn take_extra(&self, what: &str) -> Result<Vec<i64>> {
+        let mut select = self.db.prepare("SELECT file FROM reading_extra WHERE what = ? ORDER BY file")?;
+        let files: Vec<i64> = select.query_map([what], |row| row.get(0))?.collect::<rusqlite::Result<_>>()?;
+        drop(select);
+        self.db.execute("DELETE FROM reading_extra WHERE what = ?", [what])?;
+        Ok(files)
+    }
+
     /// Failed files get another go (after an update that may read them).
     pub fn retry_failed(&self) -> Result<usize> {
         // A file the safe reader had to be ended for is not tried again until it changes.
         Ok(self.db.execute(
-            "UPDATE files SET state = 'pending', error = NULL WHERE state = 'failed' AND coalesce(error, '') NOT LIKE ?",
-            [format!("{}%", crate::readers::sandbox::UNREADABLE_START)],
+            "UPDATE files SET state = 'pending', error = NULL WHERE state = 'failed'
+             AND coalesce(error, '') NOT LIKE ?1 AND coalesce(error, '') NOT LIKE ?2",
+            [format!("{}%", crate::readers::sandbox::UNREADABLE_START), format!("{CRASHED_START}%")],
         )?)
     }
 

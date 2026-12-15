@@ -220,6 +220,10 @@ impl<'a, E: Embed> Indexer<'a, E> {
     pub fn run(&mut self, mut on_event: impl FnMut(Event)) -> Result<Summary> {
         let started = std::time::Instant::now();
         let mut summary = Summary::default();
+        for (path, error) in self.store.settle_unfinished()? {
+            summary.failed += 1;
+            on_event(Event::Failed { path, error, done: 0, total: 0 });
+        }
         let counts = self.store.counts()?;
         let total = counts.pending as usize;
         on_event(Event::Started { total });
@@ -277,7 +281,12 @@ impl<'a, E: Embed> Indexer<'a, E> {
     ) -> Result<()> {
         let started = std::time::Instant::now();
         let path = Path::new(&file.path);
-        match self.read(file, later) {
+        // What reads a file in this process (Windows' decoders, page pictures, FFmpeg's output, the model) may end the
+        // process. The mark is made before and taken away after, so a run that finds it knows which file it was.
+        self.store.start_reading(file.id)?;
+        let read = self.read(file, later);
+        self.store.done_reading(file.id)?;
+        match read {
             Ok(read) => {
                 let hash = if later { None } else { content_hash(path, file.size, self.options.full_hash_limit) };
                 let (state, progress) = match read.more {
