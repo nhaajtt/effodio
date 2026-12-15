@@ -391,3 +391,236 @@ fn list_pages_count_only_what_may_be_shown_and_say_how_to_go_on() {
     assert!(!second.contains("More follows"), "no more after the last page");
     assert!(!second.contains("card.txt") && !second.contains("hard.txt"));
 }
+
+/// Writes a recording and its transcript into the index the way `kits::listen_all` does (a `sound` segment with no
+/// vector, its words in `fts`), and the Exposed record the way the indexer does for audio (`pieces` is empty).
+fn add_spoken(world: &World, text: &str) {
+    let path = world.alpha.join("call.m4a");
+    fs::write(&path, b"not really audio").unwrap();
+    let real = fs::canonicalize(&path).unwrap();
+    let shown = real.to_string_lossy().trim_start_matches("\\\\?\\").to_string();
+    let meta = fs::metadata(&path).unwrap();
+    let mtime = meta.modified().unwrap().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs_f64();
+    let store = Store::open_with(&world.home.join("index.db"), None).unwrap();
+    store
+        .db
+        .execute(
+            "INSERT INTO files(id, path, root, kind, size, mtime, state) VALUES(900, ?, ?, 'audio', ?, ?, 'done')",
+            (&shown, world.profile.to_string_lossy(), meta.len() as i64, mtime),
+        )
+        .unwrap();
+    let places = effodio_core::exposed::scan_pieces(&[]);
+    effodio_core::exposed::set(&store.db, 900, &shown, meta.len(), mtime, &places).unwrap();
+    store
+        .db
+        .execute(
+            "INSERT INTO segments(id, file, kind, modality, loc, loc_end, excerpt, late, vec) VALUES(900, 900, 'sound', 'none', 0, 20, ?, 1, NULL)",
+            [text],
+        )
+        .unwrap();
+    store
+        .db
+        .execute("INSERT INTO fts(rowid, name, body, original) VALUES(900, '', ?, ?)", (text.to_lowercase(), text))
+        .unwrap();
+}
+
+/// REVIEW 1: what is said in a recording is searchable and handed out, but never looked at for Exposed.
+#[test]
+fn a_card_number_spoken_in_a_recording_is_not_given_to_an_assistant() {
+    let world = World::new(0, 0);
+    let said = format!("please charge my visa card {} for the lanternfish invoice", card());
+    // The Exposed scanner knows this text for what it is ...
+    assert!(!effodio_core::exposed::scan_pieces(std::slice::from_ref(&said)).is_empty());
+    add_spoken(&world, &said);
+    let (id, secret) = world.add(600);
+    let mut door = world.connect(&id, &secret);
+    let (found, _) = door.tool("search", json!({"query": "lanternfish invoice"}));
+    // ... yet the door gives it away, as the door promises nothing from a file with an Exposed finding.
+    assert!(!found.contains(&card()), "the assistant was handed the card number: {found}");
+}
+
+/// What the local HTTP door gets back for `words` (the request is the one the door itself makes), as the text of the
+/// answer.
+fn door_answer(world: &World, words: &str) -> String {
+    let mut request = effodio_core::request::door_search(words, 50);
+    request["id"] = json!(1);
+    request["words_only"] = json!(true);
+    let mut command = world.helper(&["serve"]);
+    command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
+    let mut child = command.spawn().unwrap();
+    let mut input = child.stdin.take().unwrap();
+    let mut output = BufReader::new(child.stdout.take().unwrap());
+    writeln!(input, "{request}").unwrap();
+    let mut reply = String::new();
+    loop {
+        reply.clear();
+        if output.read_line(&mut reply).unwrap() == 0 {
+            break;
+        }
+        if reply.contains("\"id\":1") {
+            break;
+        }
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+    reply
+}
+
+/// REVIEW 2: the localhost HTTP door asked the helper for a plain `search`, which hid nothing and had no folder scope.
+/// It now asks for what the assistants' door gives: the folders given to an assistant, no file with an Exposed finding.
+#[test]
+fn the_search_the_http_door_makes_hides_files_with_an_exposed_finding() {
+    let world = World::new(0, 0);
+    world.add(600); // Alpha is given to an assistant that is on: the door's folders
+    let reply = door_answer(&world, "visa card");
+    assert!(!reply.contains(&card()), "the card number is in the answer: {reply}");
+    assert!(reply.contains("held_back"), "{reply}");
+    // The ordinary files of Alpha are given, and nothing of Bravo.
+    let reply = door_answer(&world, A_WORD);
+    assert!(reply.contains("a0.txt"), "{reply}");
+    assert!(!reply.contains(&card()) && !reply.contains("card.txt"), "{reply}");
+    let reply = door_answer(&world, B_WORD);
+    assert!(!reply.contains("b1.txt") && !reply.contains("Bravo"), "{reply}");
+}
+
+/// What the door gives is what the assistants' door gives: with no folder given to an assistant, nothing.
+#[test]
+fn the_http_door_gives_nothing_when_no_folder_is_shared() {
+    let world = World::new(0, 0);
+    let reply = door_answer(&world, A_WORD);
+    assert!(!reply.contains("a0.txt") && reply.contains("\"hits\":[]"), "{reply}");
+}
+
+/// Sends `requests` to `effodio-helper serve` and returns the answers by id.
+fn serve_ask(world: &World, requests: &[Value]) -> Vec<Value> {
+    let mut command = world.helper(&["serve"]);
+    command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
+    let mut child = command.spawn().unwrap();
+    let mut input = child.stdin.take().unwrap();
+    let mut output = BufReader::new(child.stdout.take().unwrap());
+    let mut answers = Vec::new();
+    for request in requests {
+        writeln!(input, "{request}").unwrap();
+        loop {
+            let mut line = String::new();
+            if output.read_line(&mut line).unwrap() == 0 {
+                break;
+            }
+            let value: Value = serde_json::from_str(&line).unwrap();
+            if value["id"] == request["id"] {
+                answers.push(value);
+                break;
+            }
+        }
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+    answers
+}
+
+/// REVIEW 6: "look again" reads a file that another program holds open as a file with no text, and records it as
+/// clean: the finding is erased and the assistants' door starts handing the file out.
+#[test]
+fn looking_again_while_a_program_holds_the_file_keeps_its_finding() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let world = World::new(0, 0);
+    let before = serve_ask(&world, &[json!({"id": 1, "op": "exposed_list"})]);
+    assert_eq!(before[0]["result"]["rows"].as_array().unwrap().len(), 1, "{:?}", before[0]);
+    // Word, an editor or a backup program has the file open and denies others.
+    let held = fs::OpenOptions::new().read(true).share_mode(0).open(world.alpha.join("card.txt")).unwrap();
+    let after = serve_ask(
+        &world,
+        &[json!({"id": 1, "op": "exposed_rescan", "after": 0, "limit": 1000}), json!({"id": 2, "op": "exposed_list"})],
+    );
+    drop(held);
+    assert_eq!(after[1]["result"]["rows"].as_array().unwrap().len(), 1, "the finding was erased: {:?}", after[1]);
+}
+
+/// An audio recording with these words said in it, recorded as the indexer records one that was not listened to yet.
+fn add_unlistened(world: &World, id: i64, name: &str, text: &str, clean: bool) {
+    let path = world.alpha.join(name);
+    fs::write(&path, b"not really audio").unwrap();
+    let real = fs::canonicalize(&path).unwrap();
+    let shown = real.to_string_lossy().trim_start_matches("\\\\?\\").to_string();
+    let meta = fs::metadata(&path).unwrap();
+    let mtime = meta.modified().unwrap().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs_f64();
+    let store = Store::open_with(&world.home.join("index.db"), None).unwrap();
+    store
+        .db
+        .execute(
+            "INSERT INTO files(id, path, root, kind, size, mtime, state) VALUES(?, ?, ?, 'audio', ?, ?, 'done')",
+            (id, &shown, world.profile.to_string_lossy(), meta.len() as i64, mtime),
+        )
+        .unwrap();
+    if clean {
+        effodio_core::exposed::set(&store.db, id, &shown, meta.len(), mtime, &[]).unwrap();
+    } else {
+        effodio_core::exposed::set_unknown(&store.db, id, meta.len(), mtime, "what is said in it is not written down")
+            .unwrap();
+    }
+    store
+        .db
+        .execute(
+            "INSERT INTO segments(id, file, kind, modality, loc, loc_end, excerpt, late, vec) VALUES(?, ?, 'sound', 'none', 0, 20, ?, 1, NULL)",
+            (id, id, text),
+        )
+        .unwrap();
+    store
+        .db
+        .execute("INSERT INTO fts(rowid, name, body, original) VALUES(?, '', ?, ?)", (id, text.to_lowercase(), text))
+        .unwrap();
+}
+
+/// REVIEW 1, the other half: a file that was not looked at is not given, though its words would pass the last gate.
+#[test]
+fn a_recording_that_was_not_looked_at_is_not_given_and_one_that_was_is() {
+    let world = World::new(0, 0);
+    add_unlistened(&world, 901, "known-call.m4a", "pelicanwatch is on tuesday", true);
+    add_unlistened(&world, 902, "unknown-call.m4a", "pelicanwatch is on friday", false);
+    let (id, secret) = world.add(600);
+    let mut door = world.connect(&id, &secret);
+    let (found, _) = door.tool("search", json!({"query": "pelicanwatch"}));
+    assert!(found.contains("known-call.m4a"), "a recording that was looked at is given: {found}");
+    assert!(!found.contains("unknown-call.m4a"), "a recording that was not looked at was given: {found}");
+}
+
+/// The last gate holds whatever the record says, and says that something was held back.
+#[test]
+fn the_last_gate_holds_back_a_card_number_and_says_so() {
+    let world = World::new(0, 0);
+    add_spoken(&world, &format!("please charge my visa card {} for the lanternfish invoice", card()));
+    let (id, secret) = world.add(600);
+    let mut door = world.connect(&id, &secret);
+    let (found, error) = door.tool("search", json!({"query": "lanternfish invoice"}));
+    assert!(!error && !found.contains(&card()), "{found}");
+    assert!(found.contains("held back"), "the answer does not say that something was held back: {found}");
+}
+
+/// The limit on requests holds when the door is started again: the count comes from the record that is kept anyway.
+#[test]
+fn the_limit_on_requests_holds_over_a_restart_of_the_door() {
+    let world = World::new(0, 0);
+    let (id, secret) = world.add(3);
+    {
+        let mut door = world.connect(&id, &secret);
+        for _ in 0..3 {
+            let (_, error) = door.tool("list", json!({"folder": world.alpha.to_string_lossy()}));
+            assert!(!error);
+        }
+    }
+    // The assistant starts the door again to begin a new count.
+    let mut again = world.connect(&id, &secret);
+    let (text, error) = again.tool("list", json!({"folder": world.alpha.to_string_lossy()}));
+    assert!(error && text.contains("Too many requests"), "a restart cleared the count: {text}");
+}
+
+/// The last gate is the same at the local HTTP door: whatever the record says, text with a card number in it stays here.
+#[test]
+fn the_http_door_holds_back_a_card_number_whatever_the_record_says() {
+    let world = World::new(0, 0);
+    add_spoken(&world, &format!("please charge my visa card {} for the lanternfish invoice", card()));
+    world.add(600);
+    let reply = door_answer(&world, "lanternfish invoice");
+    assert!(!reply.contains(&card()), "the card number is in the answer: {reply}");
+    assert!(reply.contains("\"held_back\":1"), "the answer does not say that something was held back: {reply}");
+}

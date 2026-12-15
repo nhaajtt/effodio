@@ -2,6 +2,32 @@
 
 ## Unreleased
 
+**Hostile or broken files**
+- PDF text, Word and other documents, and pictures are now read by a reader process of their own, with a memory limit, a time limit,
+  no network, no right to open or write your files and no sight of the key or the index. A PDF that makes a program crash or
+  hang (a page tree that contains itself, a form that draws itself) used to end the indexing for good: the next start died at
+  the same file. Now that file alone is marked "could not be read", with the reason, and the next files are read.
+
+**"Not looked at" is not "clean"**
+- Exposed now has three states for a file: clean, has findings, not known (with the reason). Recordings, videos, pictures whose
+  words were not read and files that cannot be read were counted as clean; assistants could be handed what was said in a recording
+  (a card number spoken in a call). Only "clean" opens a door now, the words said in recordings are looked at when they are
+  written down, and looking again at a file that another program holds open keeps what was known.
+- Everything that leaves for a program that is not the window (the assistants' door, the local search door) is looked at once
+  more on its way out; a hit stays, and the answer says that something was held back.
+- The local search door gives what the assistants' door gives (the folders given to assistants, files looked at and clean),
+  not the whole index. A token without a date from an older version gets the date it is first seen and ends after 90 days.
+  The limit on an assistant's requests holds over restarts of its door.
+
+**Moved files**
+- A file that moved (or a renamed folder) keeps its row: the faces named by hand, the words read and the vectors stay, and the
+  file is not read again.
+
+**Smaller**
+- An index locked with a key, opened by a program without the key, is refused with a sentence instead of being set aside as damaged.
+- The settings file is written whole and flushed before it replaces the old one, and the one before is kept as
+  `config.json.previous`; if the new file cannot be read, that one is used and the window says so.
+
 **A file is never lost for good**
 - "Move to Recycle Bin" (Exposed secrets) could delete a file for good, without asking, on a network drive, a stick, a
   drive with the Recycle Bin switched off, or when the file did not fit in the bin. Now the file is only touched when
