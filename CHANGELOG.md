@@ -131,7 +131,7 @@ copies it can tell which one holds real detail. An index made by 0.5 is taken ov
 - A word made only of a space, or a capital sharp s, is handled the same way in a search and in the index.
 
 **Evidence instead of a chat model**
-- The 2.5 GB chat model (Gemma 3) and "Ask your files" are gone; the first start of this version offers to remove
+- The 2.5 GB chat model (Gemma 3) and "Ask your files" are gone; the first start of this version says so and removes
   what they left on the disk. "Answers in your own words" takes its place: it shows exact sentences from your files,
   opened at their place, and says so when nothing is good enough. It never writes text of its own.
 - Whether "nothing is good enough" is shown is now decided on English and Vietnamese together (0.73 instead of 0.75
