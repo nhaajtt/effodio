@@ -75,6 +75,9 @@
 - Pictures read before this version are measured again in the background the next time Effodio indexes.
 
 **Window**
+- The label of a picture on the map goes away when you change the page. The heading above weaker results no longer breaks the
+  list for a screen reader.
+- What the window has to say when the settings were put back waits until the window is before you, and is in your language.
 - Assistants page and the lines that say why an answer was given are set in regular, calmer text.
 - In a narrow window the places in the top bar show a soft edge and an arrow on the side where more are, and the arrows
   can be reached with the keyboard.

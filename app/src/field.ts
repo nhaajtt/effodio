@@ -419,6 +419,7 @@ export class Field {
     if (this.place === place && this.inset === inset) return;
     if (this.place !== place) {
       this.hovered = null;
+      this.onHover(null);
       this.focus = null;
       this.canvas.style.cursor = "";
       if (place === "map") [this.zoom, this.panX, this.panY] = [1, 0, 0];

@@ -70,6 +70,11 @@ fn default_port() -> u16 {
     47_600
 }
 
+/// What the window has to say when the settings are the ones from before the last change (`restored_notice`): just that,
+/// or also that the local door was closed for it.
+pub const RESTORED: &str = "restored";
+pub const RESTORED_DOOR_OFF: &str = "restored, door off";
+
 /// The local search door for other tools. Off unless switched on; it listens on this computer only and wants the
 /// token with every request.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -212,13 +217,12 @@ impl Config {
             let previous = file.with_extension("json.previous");
             match Config::read_from(&previous).ok().filter(|_| previous.exists()) {
                 Some(mut before) => {
-                    let mut notice = "Your settings file could not be read, so Effodio is using the settings you had before your last change. The unreadable file is kept as config.json.unreadable.".to_string();
                     // The change that is lost may be the one that closed the door or threw its token away.
-                    if before.door.enabled || !before.door.token.is_empty() {
+                    let door = before.door.enabled || !before.door.token.is_empty();
+                    if door {
                         before.door = Door { port: before.door.port, ..Door::default() };
-                        notice.push_str(" The local search door is off; if you use it, switch it on again in Settings, with a new token.");
                     }
-                    before.restored_notice = Some(notice);
+                    before.restored_notice = Some(if door { RESTORED_DOOR_OFF } else { RESTORED }.to_string());
                     before
                 }
                 None => Config::default(),
@@ -329,7 +333,7 @@ mod tests {
         let loaded = Config::load_from(&file);
         assert_eq!((loaded.door.enabled, loaded.door.token.as_str(), loaded.door.port), (false, "", 47_611));
         assert!(!loaded.ocr, "the other settings are the ones from before");
-        assert!(loaded.restored_notice.unwrap().contains("door is off"));
+        assert_eq!(loaded.restored_notice.as_deref(), Some(RESTORED_DOOR_OFF));
     }
 
     #[test]
@@ -383,7 +387,7 @@ mod tests {
         std::fs::write(&file, b"").unwrap();
         let loaded = Config::load_from(&file);
         assert_eq!(loaded.accent, "navy", "the settings before the last change were not used");
-        assert!(loaded.restored_notice.as_deref().is_some_and(|text| text.contains("before your last change")));
+        assert_eq!(loaded.restored_notice.as_deref(), Some(RESTORED));
         // Saving never writes the notice into the file.
         loaded.save_to(&file).unwrap();
         assert!(!std::fs::read_to_string(&file).unwrap().contains("restored_notice"));

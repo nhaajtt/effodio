@@ -4,7 +4,7 @@ import * as api from "./api";
 import { IndexState } from "./api";
 import { Finder } from "./finder";
 import { t } from "./i18n";
-import { row, Sheet } from "./results";
+import { row, Sheet, splitLabel } from "./results";
 import { h, number } from "./ui";
 
 export function statusLine(state: IndexState, files: number | null): { text: string; mood: "" | "working" | "waiting" } {
@@ -63,7 +63,7 @@ export async function mountPanel(root: HTMLElement): Promise<void> {
       const strong = hits.filter((hit) => hit.strong).length;
       list.replaceChildren(
         ...(hits.length ? [] : [h("div.nothing", h("h2", t("search.nothing")), h("p", t("search.nothingHint")))]),
-        ...tiles.flatMap((tile, index) => (index === strong && strong > 0 ? [h("h3.split", t("search.weaker")), tile.element] : [tile.element])),
+        ...tiles.flatMap((tile, index) => (index === strong && strong > 0 ? [splitLabel(t("search.weaker"), tiles.slice(strong)), tile.element] : [tile.element])),
       );
       list.scrollTop = 0;
       return tiles;

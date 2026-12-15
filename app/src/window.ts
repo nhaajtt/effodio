@@ -19,7 +19,7 @@ import { mountExposed } from "./exposed";
 import { mountSettings } from "./settings";
 import { mountSetup } from "./setup";
 import { mountTidy } from "./tidy";
-import { day, fileName, folderOf, h, icon, number, toast } from "./ui";
+import { day, fileName, folderOf, h, icon, number, toast, whenSeen } from "./ui";
 
 type View = "search" | "map" | "duplicates" | "tidy" | "albums" | "people" | "ask" | "exposed" | "thread" | "settings" | "setup";
 
@@ -50,7 +50,10 @@ export async function mountWindow(root: HTMLElement): Promise<void> {
   let facesOn = !!settings.faces;
   const appWindow = getCurrentWindow();
   const field = Field.make();
-  if (settings.restored_notice) toast(settings.restored_notice, 12000);
+  if (settings.restored_notice) {
+    const door = settings.restored_notice === "restored, door off" ? ` ${t("settings.restored.door")}` : "";
+    whenSeen(() => toast(t("settings.restored") + door, 14000));
+  }
   // 0.5 could download a 2.5 GB chat model for answers. This version doesn't use it: the person is told, then the space
   // comes back.
   void (async () => {

@@ -205,6 +205,12 @@ export function toast(message: string, stay = 1600): void {
   setTimeout(() => element.remove(), stay + 400);
 }
 
+/** Does it now if the person has the window before them, or as soon as they do: Effodio may start hidden with Windows. */
+export function whenSeen(action: () => void): void {
+  if (document.hasFocus()) action();
+  else window.addEventListener("focus", action, { once: true });
+}
+
 export function applyAppearance(theme: string): void {
   const dark = theme === "dark" || (theme === "system" && matchMedia("(prefers-color-scheme: dark)").matches);
   document.documentElement.dataset.theme = dark ? "dark" : "light";

@@ -111,6 +111,14 @@ export interface WallLook {
   rows?: number;
 }
 
+/** The line above the weaker results. A list of choices may hold only choices, so to a screen reader it isn't a child of the
+ *  list: each result under it says it. */
+export function splitLabel(text: string, below: Tile[]): HTMLElement {
+  const label = h("h3.split", { role: "presentation", id: "split-label" }, text);
+  for (const tile of below) tile.element.setAttribute("aria-describedby", "split-label");
+  return label;
+}
+
 const GAP = 14;
 const CAPTION = 46;
 
@@ -132,7 +140,7 @@ export class Wall {
   /** Shows `tiles`; those from `at` on stand under a heading of their own. */
   set(tiles: Tile[], split: { at: number; text: string } | null = null): void {
     this.tiles = tiles;
-    this.split = split && split.at > 0 && split.at < tiles.length ? { at: split.at, label: h("h3.split", split.text) } : null;
+    this.split = split && split.at > 0 && split.at < tiles.length ? { at: split.at, label: splitLabel(split.text, tiles.slice(split.at)) } : null;
     for (const tile of tiles) {
       tile.onRatio = () => {
         clearTimeout(this.timer);

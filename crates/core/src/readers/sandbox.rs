@@ -103,6 +103,11 @@ impl std::fmt::Display for NoReader {
 
 impl std::error::Error for NoReader {}
 
+/// What Windows said when the reader could not be started.
+pub fn why_no_reader(error: &anyhow::Error) -> Option<String> {
+    error.downcast_ref::<NoReader>().map(|no| no.0.clone())
+}
+
 /// Whether `error` says that there was no reader to read the file with.
 pub fn is_no_reader(error: &anyhow::Error) -> bool {
     error.downcast_ref::<NoReader>().is_some()
