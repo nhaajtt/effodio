@@ -105,11 +105,17 @@ pub enum Event {
     Deepening {
         total: usize,
     },
+    /// Documents and pictures are left waiting: the process that reads them can't be started. Said once in a run.
+    NoReader {
+        reason: String,
+    },
     Finished {
         indexed: usize,
         failed: usize,
         seconds: f64,
         stopped: bool,
+        /// Why files were left waiting, when no reader could be started.
+        no_reader: Option<String>,
     },
 }
 
@@ -118,7 +124,20 @@ pub struct Summary {
     pub indexed: usize,
     pub failed: usize,
     pub stopped: bool,
+    pub no_reader: Option<String>,
 }
+
+/// The run was told to end in the middle of a file. That is not the file's doing: it waits as it did before.
+#[derive(Debug)]
+struct Stopped;
+
+impl std::fmt::Display for Stopped {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("stopped")
+    }
+}
+
+impl std::error::Error for Stopped {}
 
 /// What reading (part of) a file gave.
 struct Read {
@@ -144,10 +163,10 @@ fn file_title(path: &Path) -> String {
     path.file_stem().map(|s| s.to_string_lossy().replace(['_', '-'], " ")).unwrap_or_default()
 }
 
-use crate::store::search_name;
+use crate::store::{search_name, READING};
 
 /// The whole file's fingerprint: 32 hex digits.
-fn full_hash(path: &Path) -> Option<String> {
+pub fn full_hash(path: &Path) -> Option<String> {
     let mut hasher = blake3::Hasher::new();
     let mut file = std::fs::File::open(path).ok()?;
     std::io::copy(&mut file, &mut hasher).ok()?;
@@ -169,6 +188,12 @@ fn partial_hash(path: &Path, size: u64) -> Option<String> {
     file.read_exact(&mut bytes).ok()?;
     hasher.update(&bytes);
     Some(format!("p{}", &hasher.finalize().to_hex()[..31]))
+}
+
+/// Whether the file at `path` has the fingerprint that was stored of a file of this size.
+pub(crate) fn has_hash(path: &Path, size: u64, stored: &str) -> bool {
+    let now = if stored.starts_with('p') { partial_hash(path, size) } else { full_hash(path) };
+    now.as_deref() == Some(stored)
 }
 
 fn content_hash(path: &Path, size: u64, limit: u64) -> Option<String> {
@@ -271,6 +296,7 @@ impl<'a, E: Embed> Indexer<'a, E> {
             failed: summary.failed,
             seconds: started.elapsed().as_secs_f64(),
             stopped: summary.stopped,
+            no_reader: summary.no_reader.clone(),
         });
         Ok(summary)
     }
@@ -281,12 +307,22 @@ impl<'a, E: Embed> Indexer<'a, E> {
     ) -> Result<()> {
         let started = std::time::Instant::now();
         let path = Path::new(&file.path);
-        // What reads a file in this process (Windows' decoders, page pictures, FFmpeg's output, the model) may end the
-        // process. The mark is made before and taken away after, so a run that finds it knows which file it was.
-        self.store.start_reading(file.id)?;
+        // What reads a file in this process (FFmpeg's output, the model) may end the process. The mark is made before
+        // and taken away after, so a run that finds it knows which file it was.
+        self.store.mark(READING, &[file.id])?;
         let read = self.read(file, later);
-        self.store.done_reading(file.id)?;
+        self.store.unmark(READING, &[file.id])?;
+        self.store.forgive(READING, file.id)?;
         match read {
+            Err(error) if error.is::<Stopped>() => {}
+            Err(error) if crate::readers::sandbox::is_no_reader(&error) => {
+                self.store.put_off(file.id)?;
+                if summary.no_reader.is_none() {
+                    let reason = format!("{error:#}");
+                    summary.no_reader = Some(reason.clone());
+                    on_event(Event::NoReader { reason });
+                }
+            }
             Ok(read) => {
                 let hash = if later { None } else { content_hash(path, file.size, self.options.full_hash_limit) };
                 let (state, progress) = match read.more {
@@ -332,11 +368,7 @@ impl<'a, E: Embed> Indexer<'a, E> {
                     crate::exposed::set_unknown(&self.store.db, file.id, file.size, file.modified, &message)?;
                 }
                 if later {
-                    // The first part stays searchable; the rest is given up on.
-                    self.store.db.execute(
-                        "UPDATE files SET state = 'done', error = ? WHERE id = ?",
-                        rusqlite::params![message, file.id],
-                    )?;
+                    self.store.give_up_rest(file.id, &message)?;
                 } else {
                     self.store.fail(file.id, &message)?;
                 }
@@ -450,9 +482,10 @@ impl<'a, E: Embed> Indexer<'a, E> {
     }
 
     fn pdf(&mut self, path: &Path, file: &FileRow, later: bool) -> Result<Read> {
+        use crate::readers::sandbox::{is_no_reader, is_unreadable};
         let texts = match pdf::page_texts(path) {
-            // The reader had to be ended for this file: it is not tried by any other means.
-            Err(error) if crate::readers::sandbox::is_unreadable(&error) => return Err(error),
+            // The reader had to be ended for this file, or there is none: it is not tried by any other means.
+            Err(error) if is_unreadable(&error) || is_no_reader(&error) => return Err(error),
             other => other.unwrap_or_default(),
         };
         // Windows' PDF reader counts the pages of a PDF whose text could not be taken out; it runs in the reader process.
@@ -460,7 +493,7 @@ impl<'a, E: Embed> Indexer<'a, E> {
         let pages = match texts.len() {
             0 => match crate::readers::sandbox::render_pdf_pages(path, &[], 1280) {
                 Ok(counted) => counted.pages,
-                Err(error) if crate::readers::sandbox::is_unreadable(&error) => return Err(error),
+                Err(error) if is_unreadable(&error) || is_no_reader(&error) => return Err(error),
                 Err(_) => 0,
             },
             known => known,
@@ -474,13 +507,16 @@ impl<'a, E: Embed> Indexer<'a, E> {
         let until = if later { pages.min(self.options.max_pages) } else { pages.min(self.options.first_pages) };
         let title = file_title(path);
         let mut segments = Vec::new();
+        // Why pages that are pictures could not be drawn: the rest of them is not tried then.
+        #[cfg(windows)]
+        let mut undrawn: Option<String> = None;
         // Pages that are pictures come from the reader a few at a time.
         #[cfg(windows)]
         let mut pictures: std::collections::HashMap<usize, (Picture, Option<crate::readers::sandbox::Words>)> =
             std::collections::HashMap::new();
         for page in from..until {
             if self.stop.load(Ordering::Relaxed) {
-                bail!("stopped");
+                return Err(Stopped.into());
             }
             let page_text = texts.get(page).map(String::as_str).unwrap_or_default();
             if pdf::has_text(page_text) {
@@ -495,7 +531,7 @@ impl<'a, E: Embed> Indexer<'a, E> {
             }
             // Little or no text: a scan, a drawing, a slide. The page is read as a picture.
             #[cfg(windows)]
-            if !pictures.contains_key(&page) {
+            if undrawn.is_none() && !pictures.contains_key(&page) {
                 pictures.clear();
                 let wanted: Vec<(usize, bool)> = (page..until)
                     .filter(|at| !texts.get(*at).is_some_and(|text| pdf::has_text(text)))
@@ -504,8 +540,16 @@ impl<'a, E: Embed> Indexer<'a, E> {
                     .collect();
                 match crate::readers::sandbox::render_pdf_pages(path, &wanted, 1280) {
                     Ok(rendered) => pictures.extend(rendered.done.into_iter().map(|(at, p, w)| (at, (p, w)))),
-                    Err(error) if crate::readers::sandbox::is_unreadable(&error) => return Err(error),
-                    Err(_) => {}
+                    Err(error) if is_no_reader(&error) => return Err(error),
+                    // The words the file gave stay, even when its pages can't be drawn; with no words at all there is
+                    // nothing to keep.
+                    Err(error) if is_unreadable(&error) && !texts.iter().any(|text| pdf::has_text(text)) => {
+                        return Err(error);
+                    }
+                    Err(error) => {
+                        undrawn = Some(format!("{error:#}"));
+                        pictures.clear();
+                    }
                 }
             }
             #[cfg(windows)]
@@ -544,7 +588,15 @@ impl<'a, E: Embed> Indexer<'a, E> {
         let mut info = Map::new();
         info.insert("pages".into(), pages.into());
         let more = (!later && until < pages.min(self.options.max_pages)).then_some(until as i64);
-        Ok(Read { segments, info, more, pieces: Ok(texts) })
+        // Pages nobody saw may hold anything: such a file is not known to be clean.
+        #[cfg(windows)]
+        let pieces = match undrawn {
+            None => Ok(texts),
+            Some(why) => Err(format!("some of its pages are pictures that could not be drawn ({why})")),
+        };
+        #[cfg(not(windows))]
+        let pieces = Ok(texts);
+        Ok(Read { segments, info, more, pieces })
     }
 
     fn document(&mut self, path: &Path, file: &FileRow, later: bool) -> Result<Read> {
@@ -602,7 +654,7 @@ impl<'a, E: Embed> Indexer<'a, E> {
                 break;
             }
             if self.stop.load(Ordering::Relaxed) {
-                bail!("stopped");
+                return Err(Stopped.into());
             }
             let mut segment = Segment::new(SegmentKind::Sound, Modality::Audio);
             segment.loc = Some(start);
@@ -682,7 +734,7 @@ impl<'a, E: Embed> Indexer<'a, E> {
                 break;
             }
             if self.stop.load(Ordering::Relaxed) {
-                bail!("stopped");
+                return Err(Stopped.into());
             }
             let signature = media::signature(&frame);
             if media::is_blank(&signature) {
@@ -891,7 +943,7 @@ mod tests {
         .unwrap();
         let options = Options { ocr: false, ..Default::default() };
         let (store, summary, events) = indexed(folder.path(), options);
-        assert_eq!(summary, Summary { indexed: 3, failed: 1, stopped: false });
+        assert_eq!(summary, Summary { indexed: 3, failed: 1, ..Summary::default() });
         assert!(matches!(events.first(), Some(Event::Started { total: 4 })));
         assert!(matches!(events.last(), Some(Event::Finished { indexed: 3, failed: 1, .. })));
         let counts = store.counts().unwrap();

@@ -115,3 +115,82 @@ fn a_copy_that_stays_beside_the_original_is_not_a_move() {
         .unwrap();
     assert_eq!((added, removed), (1, 0));
 }
+
+/// A file goes and a different one of the same size, time and kind appears.
+fn swapped(old: (&str, &[u8]), new: (&str, &[u8])) -> (Store, i64, tempfile::TempDir) {
+    let (folder, mut store) = store();
+    let root = folder.path().join("Docs");
+    let time = 1_700_000_000.0;
+    let put = |(name, bytes): (&str, &[u8])| {
+        std::fs::create_dir_all(root.join(name).parent().unwrap()).unwrap();
+        std::fs::write(root.join(name), bytes).unwrap();
+        Seen { kind: FileKind::Doc, ..seen(&root, name, bytes.len() as u64, time) }
+    };
+    store.reconcile(std::slice::from_ref(&root), &[put(old)]).unwrap();
+    let id: i64 = store.db.query_row("SELECT id FROM files", [], |r| r.get(0)).unwrap();
+    mark_done(&store);
+    let hash = blake3::hash(old.1).to_hex()[..32].to_string();
+    store.db.execute("UPDATE files SET hash = ?", [hash]).unwrap();
+    effodio_core::exposed::set(&store.db, id, "x", old.1.len() as u64, time, &[]).unwrap();
+    std::fs::remove_file(root.join(old.0)).unwrap();
+    store.reconcile(std::slice::from_ref(&root), &[put(new)]).unwrap();
+    (store, id, folder)
+}
+
+#[test]
+fn a_different_file_of_the_same_size_and_time_does_not_inherit_the_words_or_the_clean_mark() {
+    for (old, new) in [("a-notes.txt", "b-keys.txt"), ("Old\\notes.txt", "New\\notes.txt")] {
+        let (store, _, _folder) = swapped((old, b"garden"), (new, b"secret"));
+        let (id, state): (i64, String) =
+            store.db.query_row("SELECT id, state FROM files", [], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
+        assert_eq!(state, "pending", "{new} was never read");
+        assert_eq!(effodio_core::exposed::seen_clean(&store.db, id, 6, 1_700_000_000.0), None, "{new}");
+    }
+}
+
+#[test]
+fn a_file_renamed_with_the_same_content_keeps_its_row() {
+    for (old, new) in [("a-notes.txt", "b-notes.txt"), ("Old\\notes.txt", "New\\notes.txt")] {
+        let (store, id, _folder) = swapped((old, b"garden"), (new, b"garden"));
+        let now: (i64, String) =
+            store.db.query_row("SELECT id, state FROM files", [], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
+        assert_eq!(now, (id, "done".to_string()), "{new}");
+    }
+}
+
+/// A program that saves by deleting and renaming: the watcher gives one path as gone and as seen in one batch.
+#[test]
+fn a_path_that_is_gone_and_seen_in_one_batch_stays_in_the_index() {
+    let (folder, mut store) = store();
+    let root = folder.path().join("Docs");
+    std::fs::create_dir_all(&root).unwrap();
+    store.reconcile(std::slice::from_ref(&root), &[seen(&root, "letter.jpg", 100, 1.7e9)]).unwrap();
+    store.watched(&[root.join("letter.jpg")], &[], &[seen(&root, "letter.jpg", 120, 1.7e9 + 50.0)]).unwrap();
+    let rows: i64 = store.db.query_row("SELECT COUNT(*) FROM files", [], |r| r.get(0)).unwrap();
+    assert_eq!(rows, 1, "the file that was saved again is not in the index any more");
+}
+
+#[test]
+fn moving_or_deleting_thirty_thousand_files_takes_seconds() {
+    let (folder, mut store) = store();
+    let root = folder.path().join("Photos");
+    std::fs::create_dir_all(&root).unwrap();
+    let before: Vec<Seen> =
+        (0..30_000).map(|k| seen(&root, &format!("Trip\\IMG_{k}.jpg"), 100_000 + k, 1.7e9 + k as f64)).collect();
+    store.reconcile(std::slice::from_ref(&root), &before).unwrap();
+    mark_done(&store);
+    let after: Vec<Seen> = before
+        .iter()
+        .map(|s| Seen { path: PathBuf::from(s.path.to_string_lossy().replace("\\Trip\\", "\\Italy\\")), ..s.clone() })
+        .collect();
+    let started = std::time::Instant::now();
+    store.reconcile(std::slice::from_ref(&root), &after).unwrap();
+    let renamed = started.elapsed().as_secs_f64();
+    let started = std::time::Instant::now();
+    store.watched(&[root.join("Italy")], &[], &[]).unwrap();
+    let deleted = started.elapsed().as_secs_f64();
+    println!("MOVES 30000 files: renamed {renamed:.2} s, deleted {deleted:.2} s");
+    assert_eq!(store.db.query_row("SELECT COUNT(*) FROM files", [], |r| r.get::<_, i64>(0)).unwrap(), 0);
+    // Ten times the aim: a slow test computer is not a fault, a time that grows with the square is.
+    assert!(renamed < 30.0 && deleted < 30.0, "renamed {renamed:.2} s, deleted {deleted:.2} s");
+}

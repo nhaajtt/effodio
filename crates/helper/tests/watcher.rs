@@ -59,6 +59,12 @@ impl Home {
         let mut store = self.store();
         store.reconcile(&config.root_paths(), &found.files).unwrap();
         store.db.execute("UPDATE files SET state = 'done', info = '{\"words\":\"read\"}'", []).unwrap();
+        // Every file that was read has its fingerprint.
+        for file in &found.files {
+            let hash = effodio_core::indexer::full_hash(&file.path).unwrap();
+            let path = file.path.to_string_lossy();
+            store.db.execute("UPDATE files SET hash = ? WHERE path = ?", [hash.as_str(), &path]).unwrap();
+        }
         store.db.execute_batch(FACES).unwrap();
         store.db.execute("INSERT INTO people(name, created) VALUES('Ana', 1)", []).unwrap();
         for path in named {
@@ -80,7 +86,7 @@ impl Home {
     fn watcher_says(&self, paths: &[&Path]) {
         let mut command = Command::new(env!("CARGO_BIN_EXE_effodio-helper"));
         command.arg("touch").arg("--key-stdin").arg("--db").arg(self.db()).arg("--config").arg(self.config());
-        command.args(paths).env("EFFODIO_HOME", self.folder.path().join("state"));
+        command.args(paths).arg("--detached").env("EFFODIO_HOME", self.folder.path().join("state"));
         command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
         let mut child = command.spawn().unwrap();
         let hex: String = [5u8; 32].iter().map(|byte| format!("{byte:02x}")).collect();

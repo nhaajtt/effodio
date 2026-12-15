@@ -231,11 +231,13 @@ pub fn backfill_tones(store: &mut Store, stop: &std::sync::atomic::AtomicBool) -
         }
         let found: Vec<(i64, String)> = batch
             .par_iter()
-            .map(|(id, path, info)| {
+            .filter_map(|(id, path, info)| {
                 let mut value: serde_json::Map<String, serde_json::Value> =
                     serde_json::from_str(info).unwrap_or_default();
                 match crate::readers::images::load(std::path::Path::new(path)) {
                     Ok(picture) => look(&picture, &mut value),
+                    // Nothing was said about the picture: it is looked at another time.
+                    Err(error) if crate::readers::sandbox::is_no_reader(&error) => return None,
                     // A picture that can't be opened isn't asked again.
                     Err(_) => {
                         value.insert("sharp".into(), serde_json::Value::Null);
@@ -243,7 +245,7 @@ pub fn backfill_tones(store: &mut Store, stop: &std::sync::atomic::AtomicBool) -
                         value.insert("detail".into(), serde_json::Value::Null);
                     }
                 }
-                (*id, serde_json::Value::Object(value).to_string())
+                Some((*id, serde_json::Value::Object(value).to_string()))
             })
             .collect();
         let change = store.db.transaction()?;

@@ -25,14 +25,16 @@ pub fn load_with_words(
 ) -> Result<(Picture, serde_json::Map<String, serde_json::Value>, Option<super::sandbox::Words>)> {
     match super::sandbox::picture_with_exif(path, ocr) {
         Ok(all) => Ok(all),
-        // The reader had to be ended for this file: no other decoder in this process may open it.
-        Err(error) if super::sandbox::is_unreadable(&error) => Err(error),
+        // The reader had to be ended for this file, or there is none: no other decoder in this process may open it.
+        Err(error) if super::sandbox::is_unreadable(&error) || super::sandbox::is_no_reader(&error) => Err(error),
         Err(error) => {
             // HEIC, AVIF, RAW and whatever else Windows has a codec for: the reader opens them too.
             #[cfg(windows)]
             match super::sandbox::wic_picture(path, ocr) {
                 Ok(all) => return Ok(all),
-                Err(second) if super::sandbox::is_unreadable(&second) => return Err(second),
+                Err(second) if super::sandbox::is_unreadable(&second) || super::sandbox::is_no_reader(&second) => {
+                    return Err(second);
+                }
                 Err(_) => {}
             }
             Err(error)

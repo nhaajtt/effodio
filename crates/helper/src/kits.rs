@@ -5,7 +5,7 @@
 use crate::emit;
 use anyhow::{anyhow, bail, Result};
 use effodio_core::config;
-use effodio_core::store::Store;
+use effodio_core::store::{Store, SPEECH as STORE_SPEECH, STRIKES};
 use effodio_core::text;
 use serde_json::{json, Value};
 use std::io::Read;
@@ -270,6 +270,15 @@ pub fn prepare(store: &Store) -> Result<()> {
     store.db.execute_batch(
         "CREATE TABLE IF NOT EXISTS speech_scans(file INTEGER PRIMARY KEY REFERENCES files(id) ON DELETE CASCADE, mtime REAL NOT NULL);",
     )?;
+    // An earlier version also wrote down as listened to what it could not hear. A recording without a word in the index
+    // is listened to once more.
+    if store.meta("speech_heard")?.is_none() {
+        store.db.execute(
+            "DELETE FROM speech_scans WHERE file NOT IN (SELECT file FROM segments WHERE kind = 'sound' AND modality = 'none')",
+            [],
+        )?;
+        store.set_meta("speech_heard", "1")?;
+    }
     Ok(())
 }
 
@@ -296,7 +305,11 @@ fn listen(kit: &Kit, path: &Path) -> Result<Vec<(f64, f64, String)>> {
         .status()?;
     if !made.success() || !wave.exists() {
         effodio_core::lock::scrub(&wave).ok();
-        return Ok(Vec::new());
+        // A film without sound has nothing said in it. Anything else was not heard, which is not the same.
+        if effodio_core::readers::media::probe(path).is_ok_and(|probe| !probe.has_audio) {
+            return Ok(Vec::new());
+        }
+        bail!("FFmpeg could not read its sound");
     }
     let base = folder.join(format!("{}", std::process::id()));
     let ran = quiet(&program(kit).ok_or_else(|| anyhow!("the speech kit isn't there"))?)
@@ -361,22 +374,16 @@ pub fn listen_all(store: &mut Store, stop: &AtomicBool) -> Result<usize> {
     if waiting.is_empty() {
         return Ok(0);
     }
-    // Speech goes one file at a time: a mark left by a run that died is the file that did it, and it is left out.
-    for culprit in store.take_extra("speech")? {
-        if let Some((_, _, mtime, _)) = waiting.iter().find(|(file, ..)| *file == culprit) {
-            store.db.execute("INSERT OR REPLACE INTO speech_scans(file, mtime) VALUES(?, ?)", (culprit, mtime))?;
-            emit(&json!({"event": "note", "note": "a recording that stopped the speech search was left out"}));
-        }
+    // Speech goes one file at a time. A recording that a run ended on, or that could not be heard, is tried once more
+    // after all the others, and left out when it happens again.
+    let ended_on = store.take_marks(STORE_SPEECH)?;
+    let strikes = store.strikes(STORE_SPEECH)?;
+    let struck = |id: &i64| strikes.get(id).copied().unwrap_or(0);
+    if ended_on.iter().any(|id| struck(id) >= STRIKES) {
+        emit(&json!({"event": "note", "note": "a recording that stopped the speech search twice was left out"}));
     }
-    let waiting: Vec<_> = waiting
-        .into_iter()
-        .filter(|(file, _, mtime, _)| {
-            !store
-                .db
-                .query_row("SELECT mtime FROM speech_scans WHERE file = ?", [file], |row| row.get::<_, f64>(0))
-                .is_ok_and(|seen| seen == *mtime)
-        })
-        .collect();
+    let mut waiting: Vec<_> = waiting.into_iter().filter(|(file, ..)| struck(file) < STRIKES).collect();
+    waiting.sort_by_key(|(file, ..)| struck(file));
     if waiting.is_empty() {
         return Ok(0);
     }
@@ -387,9 +394,9 @@ pub fn listen_all(store: &mut Store, stop: &AtomicBool) -> Result<usize> {
             break;
         }
         emit(&json!({"event": "file", "done": done, "total": waiting.len(), "path": path}));
-        store.start_extra("speech", &[*file])?;
+        store.mark(STORE_SPEECH, &[*file])?;
         let listened = listen(&SPEECH, Path::new(path));
-        store.done_extra("speech", &[*file])?;
+        store.unmark(STORE_SPEECH, &[*file])?;
         let failed =
             listened.as_ref().err().map(|error| format!("what is said in it could not be written down ({error})"));
         let said = listened.unwrap_or_default();
@@ -421,7 +428,10 @@ pub fn listen_all(store: &mut Store, stop: &AtomicBool) -> Result<usize> {
                 (change.last_insert_rowid(), text::fold(words), words),
             )?;
         }
-        change.execute("INSERT OR REPLACE INTO speech_scans(file, mtime) VALUES(?, ?)", (file, mtime))?;
+        // Only what was heard is done with; the rest is tried once more in another run.
+        if failed.is_none() {
+            change.execute("INSERT OR REPLACE INTO speech_scans(file, mtime) VALUES(?, ?)", (file, mtime))?;
+        }
         // What was said is looked at for private data like any text. Without a transcript the file is not known.
         match &failed {
             None => {
@@ -432,6 +442,11 @@ pub fn listen_all(store: &mut Store, stop: &AtomicBool) -> Result<usize> {
             Some(why) => effodio_core::exposed::set_unknown(&change, *file, *size as u64, *mtime, why)?,
         }
         change.commit()?;
+        if failed.is_some() {
+            store.strike(STORE_SPEECH, *file)?;
+        } else {
+            store.forgive(STORE_SPEECH, *file)?;
+        }
         done += 1;
     }
     Ok(done)

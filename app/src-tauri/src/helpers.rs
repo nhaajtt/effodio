@@ -214,7 +214,7 @@ impl Task {
             }
             let _ = watched.lock().unwrap().wait();
             if !ended {
-                on_event(json!({"event": "error", "error": "the helper stopped unexpectedly"}));
+                on_event(json!({"event": "error", "error": "the helper stopped unexpectedly", "died": true}));
             }
             on_end();
         });
@@ -226,11 +226,28 @@ impl Task {
         Some(self.child.lock().unwrap().id())
     }
 
-    /// A line to the helper: `pause`, `resume` or `stop`.
+    /// A line to the helper: `pause`, `resume`, `stop` or `quit`.
     pub fn tell(&self, word: &str) {
         if let Some(stdin) = self.stdin.lock().unwrap().as_mut() {
             let _ = writeln!(stdin, "{word}");
             let _ = stdin.flush();
+        }
+    }
+
+    /// Waits until the helper has ended, `limit` at the most. Returns whether it has.
+    pub fn ended_within(&self, limit: Duration) -> bool {
+        let until = std::time::Instant::now() + limit;
+        loop {
+            // While it is ending, the thread that reads its output holds the lock to wait for it.
+            if let Ok(mut child) = self.child.try_lock() {
+                if matches!(child.try_wait(), Ok(Some(_))) {
+                    return true;
+                }
+            }
+            if std::time::Instant::now() >= until {
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(25));
         }
     }
 

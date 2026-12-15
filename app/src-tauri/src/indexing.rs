@@ -21,6 +21,9 @@ pub(crate) fn publish(app: &AppHandle) {
     }
 }
 
+/// How many runs are started again by themselves after one that ended without a word.
+const BROKEN_RUNS: usize = 3;
+
 pub(crate) fn on_index_event(app: &AppHandle, event: &Value) {
     {
         let shared = state(app);
@@ -47,12 +50,26 @@ pub(crate) fn on_index_event(app: &AppHandle, event: &Value) {
                     current.failed += 1;
                 }
             }
+            "no_reader" => current.no_reader = event["reason"].as_str().map(str::to_string),
             "finished" => {
+                if event["stopped"].as_bool() != Some(true) {
+                    current.no_reader = event["no_reader"].as_str().map(str::to_string);
+                }
+                shared.broken_runs.store(0, Ordering::Relaxed);
                 current.last_indexed = event["indexed"].as_u64().unwrap_or(0) as usize;
                 current.finished_at = Some(now());
                 current.error = None;
             }
-            "error" => current.error = event["error"].as_str().map(str::to_string),
+            "error" => {
+                current.error = event["error"].as_str().map(str::to_string);
+                // It ended in the middle of something. A run from the start goes on with the other files and comes back
+                // to that one last (the helper keeps count); three in a row are not about a file any more.
+                if event["died"].as_bool() == Some(true)
+                    && shared.broken_runs.fetch_add(1, Ordering::Relaxed) < BROKEN_RUNS
+                {
+                    shared.again.store(true, Ordering::Relaxed);
+                }
+            }
             _ => {}
         }
     }
@@ -61,10 +78,10 @@ pub(crate) fn on_index_event(app: &AppHandle, event: &Value) {
 
 /// Starts a run unless one is under way: a full pass over the chosen folders, or just `paths` the watcher saw.
 pub(crate) fn start_index(app: &AppHandle, paths: Option<Vec<PathBuf>>) {
-    if crate::vault::locked() {
+    let shared = state(app);
+    if crate::vault::locked() || shared.quitting.load(Ordering::Relaxed) {
         return;
     }
-    let shared = state(app);
     let settings = Config::load();
     let waiting_for = if !model_ready() {
         Some("model")

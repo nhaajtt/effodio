@@ -1,4 +1,5 @@
 use aws_lc_sqlcipher as _;
+pub mod alive;
 pub mod answers;
 pub mod assistants;
 pub mod best;

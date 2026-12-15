@@ -170,12 +170,12 @@ fn hostile_files_are_left_out_with_a_reason_and_the_files_after_them_are_indexed
             assert!(error.len() > sandbox::UNREADABLE_START.len() + 10, "{name}: no reason: {error}");
         }
     }
-    // "Try them again" does not send the files the reader was ended for to a new reader; nothing is read again.
-    assert_eq!(store.retry_failed().unwrap(), 0);
+    // The next run leaves them alone; only the person can ask for another go.
     let started = std::time::Instant::now();
     let (indexed, _) = run(&mut store, &files);
     assert_eq!(indexed, 0);
     assert!(started.elapsed() < Duration::from_secs(20), "the hostile files were read again");
+    assert_eq!(store.retry_failed().unwrap(), 3);
     // The words of the files after the hostile ones are found.
     let found: i64 =
         store.db.query_row("SELECT COUNT(*) FROM fts WHERE fts MATCH 'harbour'", [], |row| row.get(0)).unwrap();

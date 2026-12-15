@@ -133,19 +133,34 @@ impl Arguments {
     }
 }
 
-/// Lines on stdin steer a run: `pause`, `resume`, `stop`. The app closing the pipe stops it too.
-fn listen(stop: Arc<AtomicBool>, pause: Arc<AtomicBool>) {
+/// How long a run that is told to quit may take to come to the end of what it is doing.
+const QUIT_WITHIN: std::time::Duration = std::time::Duration::from_secs(3);
+
+/// Lines on stdin steer a run: `pause`, `resume`, `stop`, and `quit` when the app itself is ending (so does closing the
+/// pipe). A file that is being read when the app quits is given a few seconds; then the run ends without it, and takes
+/// away the mark that would hold the file to blame.
+fn listen(stop: Arc<AtomicBool>, pause: Arc<AtomicBool>, database: PathBuf) {
     std::thread::spawn(move || {
+        let mut quit = true;
         for line in std::io::stdin().lock().lines() {
             match line.as_deref().map(str::trim) {
                 Ok("pause") => pause.store(true, Ordering::Relaxed),
                 Ok("resume") => pause.store(false, Ordering::Relaxed),
-                Ok("stop") | Err(_) => break,
+                Ok("stop") => {
+                    quit = false;
+                    break;
+                }
+                Ok("quit") | Err(_) => break,
                 _ => {}
             }
         }
         pause.store(false, Ordering::Relaxed);
         stop.store(true, Ordering::Relaxed);
+        if quit {
+            std::thread::sleep(QUIT_WITHIN);
+            let _ = effodio_core::store::leave_no_mark(&database);
+            std::process::exit(0);
+        }
     });
 }
 
@@ -154,7 +169,7 @@ fn index(arguments: &Arguments) -> Result<()> {
     let stop = Arc::new(AtomicBool::new(false));
     let pause = Arc::new(AtomicBool::new(false));
     if arguments.get("detached").is_none() {
-        listen(stop.clone(), pause.clone());
+        listen(stop.clone(), pause.clone(), arguments.database());
     }
     let (mut store, recovered) = effodio_core::guard::open_guarded(&arguments.database())?;
     if let Some(recovery) = recovered {
@@ -201,13 +216,17 @@ fn index(arguments: &Arguments) -> Result<()> {
     Ok(())
 }
 
-/// Reads single files the watcher saw change (paths on the command line), without a crawl.
+/// Reads single files the watcher saw change (paths on the command line), without a crawl. Steered like `index`.
 fn touch(arguments: &Arguments) -> Result<()> {
     use effodio_core::crawler::{change, Change};
     let config = arguments.settings()?;
     let mut store = Store::open(&arguments.database())?;
     store.claim_vector_source(&vector_source())?;
-    let stop = AtomicBool::new(false);
+    let stop = Arc::new(AtomicBool::new(false));
+    let pause = Arc::new(AtomicBool::new(false));
+    if arguments.get("detached").is_none() {
+        listen(stop.clone(), pause.clone(), arguments.database());
+    }
     let (mut walk, mut gone, mut left_out, mut seen) = (false, Vec::new(), Vec::new(), Vec::new());
     for path in &arguments.bare {
         let path = PathBuf::from(path);
@@ -222,6 +241,11 @@ fn touch(arguments: &Arguments) -> Result<()> {
     // A walk tells which files stand in the folder now, so that the files that went with it are known again by their
     // size, time and kind instead of being forgotten and read from scratch.
     let found = if walk { Some(crawl(&config.roots, &config.rules, &stop)) } else { None };
+    if stop.load(Ordering::Relaxed) {
+        // Half a walk says nothing about what is gone: the next full pass finds what changed.
+        emit(&json!({"event": "finished", "indexed": 0, "failed": 0, "seconds": 0.0, "stopped": true}));
+        return Ok(());
+    }
     if let Some(found) = &found {
         let listed: std::collections::HashSet<&PathBuf> = seen.iter().map(|file| &file.path).collect();
         let more: Vec<_> = found.files.iter().filter(|file| !listed.contains(&file.path)).cloned().collect();
@@ -237,7 +261,6 @@ fn touch(arguments: &Arguments) -> Result<()> {
         emit(&json!({"event": "finished", "indexed": 0, "failed": 0, "seconds": 0.0, "stopped": false}));
         return Ok(());
     }
-    let pause = AtomicBool::new(false);
     let mut model = Model(open_model(false, device(&config))?);
     let options = Options { ocr: config.ocr, exposed: config.exposed, ..Options::default() };
     let mut indexer = Indexer { store: &mut store, embed: &mut model, options, stop: &stop, pause: &pause };

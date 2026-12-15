@@ -6,6 +6,7 @@ use crate::text;
 use crate::vault::{self, Key};
 use anyhow::{bail, Context, Result};
 use rusqlite::{params, Connection, OpenFlags, OptionalExtension};
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 pub const DIMENSION: usize = 768;
@@ -112,13 +113,31 @@ pub(crate) fn connect(file: &Path, flags: OpenFlags, key: Option<&Key>) -> Resul
     Ok(db)
 }
 
+/// A helper that is told to end and can't wait for the file it is on takes its marks away, over a connection of its own:
+/// what ended the run was the person, not the file.
+pub fn leave_no_mark(file: &Path) -> Result<()> {
+    let db = connect(file, OpenFlags::SQLITE_OPEN_READ_WRITE, vault::current().as_ref())?;
+    db.busy_timeout(std::time::Duration::from_secs(1))?;
+    let (pid, began) = crate::alive::me();
+    db.execute("DELETE FROM marks WHERE pid = ? AND began = ?", [pid, began])?;
+    Ok(())
+}
+
 pub struct Store {
     pub db: Connection,
     pub file: PathBuf,
 }
 
-/// How the words for the person begin when a run died while it was reading a file.
+/// How the words for the person begin when runs ended while they were reading a file.
 pub const CRASHED_START: &str = "Effodio stopped while it was reading this file";
+/// How often a run may end in the middle of a file before the file is left out. Once is no proof against it: the power
+/// may have gone, or the person ended the program.
+pub const STRIKES: i64 = 2;
+
+/// What a helper can be busy with when it ends: the first reading of a file, the faces in it, what is said in it.
+pub const READING: &str = "reading";
+pub const FACES: &str = "faces";
+pub const SPEECH: &str = "speech";
 
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT);
@@ -138,6 +157,7 @@ CREATE TABLE IF NOT EXISTS files(
 );
 CREATE INDEX IF NOT EXISTS files_state ON files(state);
 CREATE INDEX IF NOT EXISTS files_hash ON files(hash);
+CREATE INDEX IF NOT EXISTS files_alike ON files(size, mtime);
 CREATE TABLE IF NOT EXISTS segments(
     id INTEGER PRIMARY KEY,
     file INTEGER NOT NULL REFERENCES files(id) ON DELETE CASCADE,
@@ -153,10 +173,17 @@ CREATE INDEX IF NOT EXISTS segments_file ON segments(file);
 CREATE VIRTUAL TABLE IF NOT EXISTS fts USING fts5(
     name, body, original UNINDEXED, tokenize = 'porter unicode61 remove_diacritics 2'
 );
--- The file the helper is reading right now. A row found at the start of a run belongs to a run that died on it.
-CREATE TABLE IF NOT EXISTS reading(file INTEGER PRIMARY KEY REFERENCES files(id) ON DELETE CASCADE, started REAL NOT NULL);
--- The same for what is read after the first pass (faces, speech): which of them the helper was on.
-CREATE TABLE IF NOT EXISTS reading_extra(what TEXT NOT NULL, file INTEGER NOT NULL, PRIMARY KEY(what, file));
+-- What a helper is busy with right now, signed with its process. A mark whose process is gone was left by a run that
+-- ended in the middle of that file.
+CREATE TABLE IF NOT EXISTS marks(
+    what TEXT NOT NULL, file INTEGER NOT NULL REFERENCES files(id) ON DELETE CASCADE,
+    pid INTEGER NOT NULL, began INTEGER NOT NULL, PRIMARY KEY(what, file)
+);
+-- How often a run ended in the middle of a file, with the size and time the file had: a changed file starts anew.
+CREATE TABLE IF NOT EXISTS strikes(
+    what TEXT NOT NULL, file INTEGER NOT NULL REFERENCES files(id) ON DELETE CASCADE,
+    count INTEGER NOT NULL, size INTEGER NOT NULL, mtime REAL NOT NULL, PRIMARY KEY(what, file)
+);
 CREATE TABLE IF NOT EXISTS collections(
     id INTEGER PRIMARY KEY, name TEXT NOT NULL, query TEXT NOT NULL, created REAL NOT NULL
 );
@@ -185,6 +212,7 @@ impl Store {
         db.execute_batch(crate::exposed::SCHEMA)?;
         crate::exposed::migrate(&db)?;
         db.execute_batch(crate::assistants::SCHEMA)?;
+        db.execute_batch("CREATE TEMP TABLE IF NOT EXISTS put_off(file INTEGER PRIMARY KEY)")?;
         Ok(Store { db, file: file.to_path_buf() })
     }
 
@@ -248,100 +276,40 @@ impl Store {
     /// Records what the crawler saw: new files and changed ones become pending, and files of `roots` that are gone
     /// leave the index. Returns (added, changed, removed).
     pub fn reconcile(&mut self, roots: &[PathBuf], seen: &[Seen]) -> Result<(usize, usize, usize)> {
-        let transaction = self.db.transaction()?;
-        let (mut added, mut changed, mut removed) = (0, 0, 0);
-        {
-            let mut known = std::collections::HashMap::new();
-            let mut select = transaction.prepare("SELECT id, path, size, mtime, root FROM files")?;
-            let rows = select.query_map([], |row| {
-                Ok((
-                    row.get::<_, i64>(0)?,
-                    row.get::<_, String>(1)?,
-                    row.get::<_, i64>(2)?,
-                    row.get::<_, f64>(3)?,
-                    row.get::<_, String>(4)?,
-                ))
-            })?;
-            for row in rows {
-                let (id, path, size, mtime, root) = row?;
-                known.insert(path, (id, size, mtime, root));
-            }
-            let mut insert =
-                transaction.prepare("INSERT INTO files(path, root, kind, size, mtime) VALUES(?, ?, ?, ?, ?)")?;
-            let mut update = transaction.prepare(
-                "UPDATE files SET size = ?, mtime = ?, kind = ?, root = ?, state = 'pending', progress = 0,
-                 error = NULL, hash = NULL WHERE id = ?",
-            )?;
-            // Files at a path the index has not seen: new, or an old one that was moved.
-            let mut fresh: Vec<&Seen> = Vec::new();
-            for file in seen {
-                let path = file.path.to_string_lossy().into_owned();
-                match known.remove(&path) {
-                    None => fresh.push(file),
-                    Some((id, size, mtime, _)) => {
-                        let root = file.root.to_string_lossy().into_owned();
-                        if size != file.size as i64 || (mtime - file.modified).abs() > 1.0 {
-                            delete_segments(&transaction, id)?;
-                            update.execute(params![file.size as i64, file.modified, file.kind.as_str(), root, id])?;
-                            changed += 1;
-                        }
-                    }
-                }
-            }
-            // What's left wasn't seen: gone, or its folder isn't searched any more. A root that couldn't be crawled
-            // this time (an unplugged drive, a share that's offline, a folder that can't be listed) keeps its files.
-            let crawled: Vec<String> = roots.iter().map(|r| r.to_string_lossy().into_owned()).collect();
-            let mut gone: Vec<(i64, String, i64, f64)> = Vec::new();
-            for (path, (id, size, mtime, root)) in known {
-                let folder_still_chosen = crawled.contains(&root);
-                let root_exists = std::fs::read_dir(&root).is_ok();
-                if folder_still_chosen && !root_exists {
-                    continue;
-                }
-                gone.push((id, path, size, mtime));
-            }
-            // A file that is gone and a new one of the same size, time and kind, one to one with nothing else
-            // like it, are the same file moved: the row keeps everything it holds (faces named by hand, words
-            // read, vectors) and only its place changes. In any doubt the old row goes and the new one is read.
-            let old: Vec<OldRow> = gone
-                .iter()
-                .map(|(id, _, size, mtime)| {
-                    let kind: String =
-                        transaction.query_row("SELECT kind FROM files WHERE id = ?", [id], |row| row.get(0))?;
-                    Ok(OldRow { id: *id, size: *size, mtime: *mtime, kind })
-                })
-                .collect::<Result<_>>()?;
-            let mut moved_ids: std::collections::HashSet<i64> = std::collections::HashSet::new();
-            let mut taken: std::collections::HashSet<usize> = std::collections::HashSet::new();
-            for (from, to) in pair_moves(&old, &fresh) {
-                move_row(&transaction, old[from].id, fresh[to])?;
-                taken.insert(to);
-                moved_ids.insert(old[from].id);
-            }
-            for (at, file) in fresh.iter().enumerate() {
-                if taken.contains(&at) {
-                    continue;
-                }
-                insert.execute(params![
-                    file.path.to_string_lossy(),
-                    file.root.to_string_lossy(),
-                    file.kind.as_str(),
-                    file.size as i64,
-                    file.modified
-                ])?;
-                added += 1;
-            }
-            for (id, ..) in &gone {
-                if moved_ids.contains(id) {
-                    continue;
-                }
-                delete_segments(&transaction, *id)?;
-                transaction.execute("DELETE FROM files WHERE id = ?", [id])?;
-                removed += 1;
+        let mut known: HashMap<String, (OldRow, String)> = {
+            let mut select = self.db.prepare(&format!("SELECT {OLD_ROW}, root FROM files"))?;
+            let rows = select.query_map([], |row| Ok((old_row(row)?, row.get::<_, String>(OLD_ROW_COLUMNS)?)))?;
+            rows.map(|row| row.map(|(old, root)| (old.path.clone(), (old, root)))).collect::<rusqlite::Result<_>>()?
+        };
+        // Files at a path the index has not seen are new, or old ones that were moved.
+        let (mut fresh, mut changed): (Vec<&Seen>, Vec<(i64, &Seen)>) = (Vec::new(), Vec::new());
+        for file in seen {
+            match known.remove(file.path.to_string_lossy().as_ref()) {
+                None => fresh.push(file),
+                Some((old, _)) if old.differs(file) => changed.push((old.id, file)),
+                Some(_) => {}
             }
         }
+        // What's left wasn't seen: gone, or its folder isn't searched any more. A root that couldn't be crawled this time
+        // (an unplugged drive, a share that's offline, a folder that can't be listed) keeps its files.
+        let away: HashSet<String> = roots
+            .iter()
+            .filter(|root| std::fs::read_dir(root).is_err())
+            .map(|root| root.to_string_lossy().into_owned())
+            .collect();
+        let gone: Vec<OldRow> =
+            known.into_values().filter(|(_, root)| !away.contains(root)).map(|(old, _)| old).collect();
+        // A file that is gone and a new one that are the same file moved keep the row with everything it holds (faces
+        // named by hand, words read, vectors); only its place changes. In any doubt the old row goes and the new file is
+        // read.
+        let moves = pair_moves(&gone, &fresh);
+        let transaction = self.db.transaction()?;
+        for (id, file) in &changed {
+            read_again(&transaction, *id, file)?;
+        }
+        let (added, removed) = settle_moves(&transaction, &gone, &fresh, &moves)?;
         transaction.commit()?;
-        Ok((added, changed, removed))
+        Ok((added, changed.len(), removed))
     }
 
     /// One file seen again (the watcher): pending when new or changed. Returns whether it needs indexing.
@@ -382,142 +350,99 @@ impl Store {
     /// forgotten row takes the place of the one row added after it that is alike and holds nothing by hand. Returns
     /// whether something is left to read.
     pub fn watched(&mut self, gone: &[PathBuf], left_out: &[PathBuf], seen: &[Seen]) -> Result<bool> {
-        let transaction = self.db.transaction()?;
-        let mut to_read = false;
-        // The rows that lost their place: a gone path is a file or a folder, a left-out one a file.
-        let mut lost: Vec<(i64, OldRow, bool)> = Vec::new();
+        // A path told as gone and as seen in one batch is there: a program that saves by deleting and renaming.
+        let given: HashSet<&Path> = seen.iter().map(|file| file.path.as_path()).collect();
+        // The rows that lost their place: a gone path is a file or a folder, a left-out one a file. Only what is gone can
+        // have moved; a file left out is still where it was.
+        let (mut lost, mut dropped): (Vec<OldRow>, Vec<OldRow>) = (Vec::new(), Vec::new());
+        let mut lost_ids: HashSet<i64> = HashSet::new();
         {
-            let mut select = transaction.prepare(
-                "SELECT id, size, mtime, kind FROM files WHERE path = ?1 OR (?2 AND path LIKE ?3 ESCAPE '\\')",
-            )?;
-            for (paths, folders) in [(gone, true), (left_out, false)] {
+            let mut select = self.db.prepare(&format!(
+                "SELECT {OLD_ROW} FROM files WHERE path = ?1 OR (?2 AND path LIKE ?3 ESCAPE '\\')"
+            ))?;
+            for (paths, folders, into) in [(gone, true, &mut lost), (left_out, false, &mut dropped)] {
                 for path in paths {
                     let exact = path.to_string_lossy().into_owned();
                     let prefix = format!("{}%", like_escape(&format!("{exact}{}", std::path::MAIN_SEPARATOR)));
-                    let rows = select.query_map(params![exact, folders, prefix], |row| {
-                        Ok(OldRow { id: row.get(0)?, size: row.get(1)?, mtime: row.get(2)?, kind: row.get(3)? })
-                    })?;
-                    for row in rows {
+                    for row in select.query_map(params![exact, folders, prefix], old_row)? {
                         let row = row?;
-                        if !lost.iter().any(|(id, ..)| *id == row.id) {
-                            lost.push((row.id, row, folders));
+                        if !given.contains(Path::new(&row.path)) && lost_ids.insert(row.id) {
+                            into.push(row);
                         }
                     }
                 }
             }
         }
         // Files seen: a known one is read again when it changed, a new one is a candidate for a moved row.
-        let mut fresh: Vec<&Seen> = Vec::new();
-        for file in seen {
-            let path = file.path.to_string_lossy().into_owned();
-            let known: Option<(i64, i64, f64)> = transaction
-                .query_row("SELECT id, size, mtime FROM files WHERE path = ?", [&path], |row| {
-                    Ok((row.get(0)?, row.get(1)?, row.get(2)?))
-                })
-                .optional()?;
-            match known {
-                None => fresh.push(file),
-                Some((id, size, mtime)) => {
-                    if size != file.size as i64 || (mtime - file.modified).abs() > 1.0 {
-                        delete_segments(&transaction, id)?;
-                        transaction.execute(
-                            "UPDATE files SET size = ?, mtime = ?, state = 'pending', progress = 0, error = NULL,
-                             hash = NULL WHERE id = ?",
-                            params![file.size as i64, file.modified, id],
-                        )?;
-                        to_read = true;
-                    }
+        let (mut fresh, mut changed): (Vec<&Seen>, Vec<(i64, &Seen)>) = (Vec::new(), Vec::new());
+        {
+            let mut select = self.db.prepare(&format!("SELECT {OLD_ROW} FROM files WHERE path = ?"))?;
+            for file in seen {
+                match select.query_row([file.path.to_string_lossy()], old_row).optional()? {
+                    None => fresh.push(file),
+                    Some(old) if old.differs(file) => changed.push((old.id, file)),
+                    Some(_) => {}
                 }
             }
         }
-        // Only what is gone can have moved; a file left out is still where it was.
-        let candidates: Vec<usize> = (0..lost.len()).filter(|at| lost[*at].2).collect();
-        let old: Vec<OldRow> = candidates
-            .iter()
-            .map(|at| OldRow {
-                id: lost[*at].1.id,
-                size: lost[*at].1.size,
-                mtime: lost[*at].1.mtime,
-                kind: lost[*at].1.kind.clone(),
-            })
-            .collect();
-        let mut settled: std::collections::HashSet<i64> = std::collections::HashSet::new();
-        let mut taken: std::collections::HashSet<usize> = std::collections::HashSet::new();
-        for (from, to) in pair_moves(&old, &fresh) {
-            move_row(&transaction, old[from].id, fresh[to])?;
-            settled.insert(old[from].id);
-            taken.insert(to);
+        let moves = pair_moves(&lost, &fresh);
+        let later = self.told_before(&lost, &lost_ids, &fresh)?;
+        let transaction = self.db.transaction()?;
+        for (id, file) in &changed {
+            read_again(&transaction, *id, file)?;
         }
-        for (at, file) in fresh.iter().enumerate() {
-            if taken.contains(&at) {
-                continue;
-            }
-            transaction.execute(
-                "INSERT INTO files(path, root, kind, size, mtime) VALUES(?, ?, ?, ?, ?)",
-                params![
-                    file.path.to_string_lossy(),
-                    file.root.to_string_lossy(),
-                    file.kind.as_str(),
-                    file.size as i64,
-                    file.modified
-                ],
-            )?;
-            to_read = true;
+        let mut places: HashSet<i64> = HashSet::new();
+        for (id, (place, path, root)) in &later {
+            delete_segments(&transaction, *place)?;
+            transaction.execute("DELETE FROM files WHERE id = ?", [place])?;
+            move_row(&transaction, *id, Path::new(path), Path::new(root))?;
+            places.insert(*id);
         }
-        // The rest is forgotten, unless a row added after it, alike and holding nothing by hand, shows that the file
-        // went to a place the watcher told first: then the old row (with all it holds) takes that place.
-        let by_hand = table_exists(&transaction, "faces");
-        let lost_ids: std::collections::HashSet<i64> = lost.iter().map(|(id, ..)| *id).collect();
-        for (id, row, folders) in &lost {
-            if settled.contains(id) {
-                continue;
-            }
-            if *folders {
-                let like_this = lost
-                    .iter()
-                    .filter(|(other, o, f)| {
-                        *f && !settled.contains(other) && alike(row, o.size as u64, o.mtime, &o.kind)
-                    })
-                    .count();
-                let mut select = transaction
-                    .prepare("SELECT id, path, root FROM files WHERE id > ? AND size = ? AND mtime = ? AND kind = ?")?;
-                let later: Vec<(i64, String, String)> = select
-                    .query_map(params![row.id, row.size, row.mtime, row.kind], |r| {
-                        Ok((r.get(0)?, r.get(1)?, r.get(2)?))
-                    })?
-                    .collect::<rusqlite::Result<_>>()?;
-                drop(select);
-                // Another row alike that was there before, or one that is going too, makes it a doubt.
-                let doubt = transaction.query_row(
-                    "SELECT COUNT(*) FROM files WHERE id <= ? AND id != ? AND size = ? AND mtime = ? AND kind = ?",
-                    params![row.id, row.id, row.size, row.mtime, row.kind],
-                    |r| r.get::<_, i64>(0),
-                )? > 0;
-                if let [(candidate, path, root)] = later.as_slice() {
-                    let named = by_hand
-                        && transaction.query_row(
-                            "SELECT COUNT(*) FROM faces WHERE file = ? AND fixed = 1",
-                            [candidate],
-                            |r| r.get::<_, i64>(0),
-                        )? > 0;
-                    if like_this == 1 && !doubt && !named && !lost_ids.contains(candidate) {
-                        delete_segments(&transaction, *candidate)?;
-                        transaction.execute("DELETE FROM files WHERE id = ?", [candidate])?;
-                        transaction
-                            .execute("UPDATE files SET path = ?, root = ? WHERE id = ?", params![path, root, id])?;
-                        transaction.execute(
-                            "UPDATE fts SET name = ?, original = ? WHERE rowid IN (SELECT id FROM segments WHERE file = ? AND kind = 'name')",
-                            params![text::fold(&search_name(Path::new(path))), search_name(Path::new(path)), id],
-                        )?;
-                        continue;
-                    }
-                }
-            }
-            delete_segments(&transaction, *id)?;
-            transaction.execute("DELETE FROM files WHERE id = ?", [id])?;
-        }
+        lost.extend(dropped);
+        lost.retain(|row| !places.contains(&row.id));
+        let (added, _) = settle_moves(&transaction, &lost, &fresh, &moves)?;
         transaction.commit()?;
-        Ok(to_read)
+        Ok(added > 0 || !changed.is_empty())
+    }
+
+    /// Rows that are lost while the same file already has a newer row: the watcher told the new place first. Each takes
+    /// the place of that row, unless another row is like them, or the newer one holds names given by hand. Returns, by
+    /// lost row, the newer row with its path and root.
+    fn told_before(
+        &self, lost: &[OldRow], lost_ids: &HashSet<i64>, fresh: &[&Seen],
+    ) -> Result<HashMap<i64, (i64, String, String)>> {
+        let mut like: HashMap<Alike, usize> = HashMap::new();
+        for row in lost {
+            *like.entry(row.alike()).or_default() += 1;
+        }
+        let fresh: HashSet<Alike> = fresh.iter().map(|file| alike(file)).collect();
+        let by_hand = table_exists(&self.db, "faces");
+        let mut select = self
+            .db
+            .prepare("SELECT id, path, root FROM files WHERE size = ? AND mtime = ? AND kind = ? AND id != ?")?;
+        let mut out = HashMap::new();
+        let mut budget = BUDGET;
+        for row in lost {
+            if like[&row.alike()] != 1 || fresh.contains(&row.alike()) {
+                continue;
+            }
+            let others: Vec<(i64, String, String)> = select
+                .query_map(params![row.size, row.mtime, row.kind, row.id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+                .collect::<rusqlite::Result<_>>()?;
+            // One that was there before this row, or that is going too, makes it a doubt.
+            let [(place, path, _)] = others.as_slice() else { continue };
+            if *place < row.id || lost_ids.contains(place) || !row.is_now(Path::new(path), &mut budget) {
+                continue;
+            }
+            let named = by_hand
+                && self.db.query_row("SELECT COUNT(*) FROM faces WHERE file = ? AND fixed = 1", [place], |r| {
+                    r.get::<_, i64>(0)
+                })? > 0;
+            if !named {
+                out.extend(others.into_iter().map(|place| (row.id, place)));
+            }
+        }
+        Ok(out)
     }
 
     /// A file that's gone (the watcher), or a whole folder (`path` as a prefix).
@@ -553,11 +478,14 @@ impl Store {
     }
 
     /// Files waiting to be read (`pending`), or long files waiting for their later pages (`partial`), smallest first
-    /// within a kind so that the index fills quickly.
+    /// within a kind so that the index fills quickly. A file a run ended on comes last, so that it holds up no other;
+    /// one that was put off (`put_off`) is not given again by this connection.
     pub fn waiting(&self, state: &str, limit: usize) -> Result<Vec<FileRow>> {
         let mut select = self.db.prepare(
-            "SELECT id, path, kind, size, mtime, state, progress, info FROM files WHERE state = ?
-             ORDER BY CASE kind WHEN 'screenshot' THEN 0 WHEN 'image' THEN 1 WHEN 'doc' THEN 2 WHEN 'pdf' THEN 3
+            "SELECT id, path, kind, size, mtime, state, progress, info FROM files
+             WHERE state = ? AND id NOT IN (SELECT file FROM temp.put_off)
+             ORDER BY id IN (SELECT file FROM strikes WHERE what = 'reading'),
+                      CASE kind WHEN 'screenshot' THEN 0 WHEN 'image' THEN 1 WHEN 'doc' THEN 2 WHEN 'pdf' THEN 3
                                 WHEN 'audio' THEN 4 ELSE 5 END, size LIMIT ?",
         )?;
         let rows = select.query_map(params![state, limit as i64], file_row)?;
@@ -644,74 +572,129 @@ impl Store {
         Ok(())
     }
 
-    /// Leaves a mark that the helper starts on this file. It stays until `done_reading`: a run that dies in the
-    /// middle of the file (a decoder that crashes, memory that runs out) leaves it for the next run to find.
-    pub fn start_reading(&self, file: i64) -> Result<()> {
-        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs_f64());
-        self.db
-            .execute("INSERT OR REPLACE INTO reading(file, started) VALUES(?, ?)", params![file, now.unwrap_or(0.0)])?;
+    /// Leaves this file waiting and does not give it again in this run: what stood in the way was not the file.
+    pub fn put_off(&self, file: i64) -> Result<()> {
+        self.db.execute("INSERT OR IGNORE INTO temp.put_off(file) VALUES(?)", [file])?;
         Ok(())
     }
 
-    /// The helper is through with this file, whatever came of it.
-    pub fn done_reading(&self, file: i64) -> Result<()> {
-        self.db.execute("DELETE FROM reading WHERE file = ?", [file])?;
-        Ok(())
-    }
-
-    /// Marks found at the start of a run are files an earlier run died on: each becomes "could not be read", with the
-    /// reason, and is left alone until it changes. Returns the paths and the reason given.
-    pub fn settle_unfinished(&self) -> Result<Vec<(String, String)>> {
-        let mut select =
-            self.db.prepare("SELECT files.id, files.path FROM reading JOIN files ON files.id = reading.file")?;
-        let found: Vec<(i64, String)> =
-            select.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?.collect::<rusqlite::Result<_>>()?;
-        drop(select);
-        let reason = format!(
-            "{CRASHED_START} and the program ended in the middle of it, so the file is left out until it changes."
-        );
-        let mut settled = Vec::new();
-        for (id, path) in found {
-            self.fail(id, &reason)?;
-            settled.push((path, reason.clone()));
+    /// Leaves a mark, signed with this process, that the helper starts on these files. It stays until `unmark`: a run
+    /// that ends in the middle of them (a decoder that crashes, the power that goes) leaves it for the next run to find.
+    pub fn mark(&self, what: &str, files: &[i64]) -> Result<()> {
+        let (pid, began) = crate::alive::me();
+        let mut insert =
+            self.db.prepare_cached("INSERT OR REPLACE INTO marks(what, file, pid, began) VALUES(?, ?, ?, ?)")?;
+        for file in files {
+            insert.execute(params![what, file, pid, began])?;
         }
-        self.db.execute("DELETE FROM reading", [])?;
+        Ok(())
+    }
+
+    /// The helper is through with these files, whatever came of it.
+    pub fn unmark(&self, what: &str, files: &[i64]) -> Result<()> {
+        let mut delete = self.db.prepare_cached("DELETE FROM marks WHERE what = ? AND file = ?")?;
+        for file in files {
+            delete.execute(params![what, file])?;
+        }
+        Ok(())
+    }
+
+    /// The files that runs which are gone ended on while doing `what`; their marks are taken away. A helper that still
+    /// runs keeps its marks. One file alone gets a strike: it may be what ended the run. Several went together, so none
+    /// of them is to blame yet: they are to be tried one by one.
+    pub fn take_marks(&self, what: &str) -> Result<Vec<i64>> {
+        let transaction = self.db.unchecked_transaction()?;
+        let marks: Vec<(i64, i64, i64)> = {
+            let mut select = transaction.prepare("SELECT file, pid, began FROM marks WHERE what = ? ORDER BY file")?;
+            let rows = select.query_map([what], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?;
+            rows.collect::<rusqlite::Result<_>>()?
+        };
+        let mut left: std::collections::BTreeMap<(i64, i64), Vec<i64>> = std::collections::BTreeMap::new();
+        for (file, pid, began) in marks {
+            left.entry((pid, began)).or_default().push(file);
+        }
+        left.retain(|(pid, began), _| !crate::alive::runs(*pid, *began));
+        for files in left.values() {
+            for file in files {
+                transaction.execute("DELETE FROM marks WHERE what = ? AND file = ?", params![what, file])?;
+            }
+            if let [alone] = files.as_slice() {
+                add_strike(&transaction, what, *alone)?;
+            }
+        }
+        transaction.commit()?;
+        Ok(left.into_values().flatten().collect())
+    }
+
+    /// Holds it against the file that `what` could not be done with it, as when a run ends on it.
+    pub fn strike(&self, what: &str, file: i64) -> Result<()> {
+        add_strike(&self.db, what, file)
+    }
+
+    /// How often a run ended on each file while doing `what`, for the files that are still as they were then.
+    pub fn strikes(&self, what: &str) -> Result<HashMap<i64, i64>> {
+        let mut select = self.db.prepare(
+            "SELECT strikes.file, strikes.count FROM strikes JOIN files ON files.id = strikes.file
+             WHERE what = ? AND strikes.size = files.size AND strikes.mtime = files.mtime",
+        )?;
+        let rows = select.query_map([what], |row| Ok((row.get(0)?, row.get(1)?)))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// The file was got through after all.
+    pub fn forgive(&self, what: &str, file: i64) -> Result<()> {
+        self.db.execute("DELETE FROM strikes WHERE what = ? AND file = ?", params![what, file])?;
+        Ok(())
+    }
+
+    /// At the start of a run: what runs that are gone ended on. A file that did it twice, unchanged, is left out (a long
+    /// file whose beginning is in the index keeps that beginning). Returns the paths left out and the reason given.
+    pub fn settle_unfinished(&self) -> Result<Vec<(String, String)>> {
+        let found = self.take_marks(READING)?;
+        let strikes = self.strikes(READING)?;
+        let reason =
+            format!("{CRASHED_START}, twice. The file is left out until it changes or you choose to try it again.");
+        let mut settled = Vec::new();
+        for id in found {
+            if strikes.get(&id).is_none_or(|count| *count < STRIKES) {
+                continue;
+            }
+            let Some(file) = self.file(id)? else { continue };
+            match file.state.as_str() {
+                "partial" => self.give_up_rest(id, &reason)?,
+                "pending" => self.fail(id, &reason)?,
+                _ => continue,
+            }
+            settled.push((file.path, reason.clone()));
+        }
         Ok(settled)
     }
 
-    /// The same mark for work that comes after the first pass (`what`: "faces", "speech"), for the files it is on.
-    pub fn start_extra(&self, what: &str, files: &[i64]) -> Result<()> {
-        for file in files {
-            self.db.execute("INSERT OR IGNORE INTO reading_extra(what, file) VALUES(?, ?)", params![what, file])?;
-        }
+    /// The first part of a long file stays searchable; the rest is given up on.
+    pub fn give_up_rest(&self, file: i64, error: &str) -> Result<()> {
+        let error: String = error.chars().take(300).collect();
+        self.db.execute("UPDATE files SET state = 'done', error = ? WHERE id = ?", params![error, file])?;
         Ok(())
     }
 
-    pub fn done_extra(&self, what: &str, files: &[i64]) -> Result<()> {
-        for file in files {
-            self.db.execute("DELETE FROM reading_extra WHERE what = ? AND file = ?", params![what, file])?;
-        }
-        Ok(())
-    }
-
-    /// The files an earlier run died on while doing `what`, and the marks are taken away. When one file stands alone
-    /// the run was on that file alone; when there are several they went together, and the culprit is not known yet.
-    pub fn take_extra(&self, what: &str) -> Result<Vec<i64>> {
-        let mut select = self.db.prepare("SELECT file FROM reading_extra WHERE what = ? ORDER BY file")?;
-        let files: Vec<i64> = select.query_map([what], |row| row.get(0))?.collect::<rusqlite::Result<_>>()?;
-        drop(select);
-        self.db.execute("DELETE FROM reading_extra WHERE what = ?", [what])?;
-        Ok(files)
-    }
-
-    /// Failed files get another go (after an update that may read them).
+    /// The person asks for another go: every file that failed, with whatever was held against it, and the rest of the
+    /// long files that was given up on. Returns how many.
     pub fn retry_failed(&self) -> Result<usize> {
-        // A file the safe reader had to be ended for is not tried again until it changes.
-        Ok(self.db.execute(
-            "UPDATE files SET state = 'pending', error = NULL WHERE state = 'failed'
-             AND coalesce(error, '') NOT LIKE ?1 AND coalesce(error, '') NOT LIKE ?2",
-            [format!("{}%", crate::readers::sandbox::UNREADABLE_START), format!("{CRASHED_START}%")],
-        )?)
+        let transaction = self.db.unchecked_transaction()?;
+        transaction.execute("DELETE FROM strikes", [])?;
+        if table_exists(&transaction, "face_scans") {
+            transaction
+                .execute("DELETE FROM face_scans WHERE file IN (SELECT id FROM files WHERE state = 'failed')", [])?;
+        }
+        let whole =
+            transaction.execute("UPDATE files SET state = 'pending', error = NULL WHERE state = 'failed'", [])?;
+        let rest = transaction.execute(
+            "UPDATE files SET state = 'partial', error = NULL
+             WHERE state = 'done' AND error IS NOT NULL AND progress > 0",
+            [],
+        )?;
+        transaction.commit()?;
+        Ok(whole + rest)
     }
 
     pub fn counts(&self) -> Result<Counts> {
@@ -746,6 +729,17 @@ impl Store {
     }
 }
 
+fn add_strike(db: &Connection, what: &str, file: i64) -> Result<()> {
+    db.execute(
+        "INSERT INTO strikes(what, file, count, size, mtime) SELECT ?1, id, 1, size, mtime FROM files WHERE id = ?2
+         ON CONFLICT(what, file) DO UPDATE SET
+            count = CASE WHEN size = excluded.size AND mtime = excluded.mtime THEN count + 1 ELSE 1 END,
+            size = excluded.size, mtime = excluded.mtime",
+        params![what, file],
+    )?;
+    Ok(())
+}
+
 fn file_row(row: &rusqlite::Row) -> rusqlite::Result<FileRow> {
     let info: String = row.get(7)?;
     Ok(FileRow {
@@ -760,49 +754,146 @@ fn file_row(row: &rusqlite::Row) -> rusqlite::Result<FileRow> {
     })
 }
 
-/// A row whose file is gone, as far as the matching of moves needs it.
+/// What makes two files alike without opening them: size, time to the last bit, kind.
+type Alike = (u64, u64, String);
+
+fn alike(file: &Seen) -> Alike {
+    (file.size, file.modified.to_bits(), file.kind.as_str().to_string())
+}
+
+/// A row, as far as the matching of moved files needs it, and the columns it is made of.
 struct OldRow {
     id: i64,
+    path: String,
     size: i64,
     mtime: f64,
     kind: String,
+    state: String,
+    hash: Option<String>,
 }
 
-fn alike(old: &OldRow, size: u64, mtime: f64, kind: &str) -> bool {
-    old.size as u64 == size && old.mtime.to_bits() == mtime.to_bits() && old.kind == kind
+const OLD_ROW: &str = "id, path, size, mtime, kind, state, hash";
+const OLD_ROW_COLUMNS: usize = 7;
+
+fn old_row(row: &rusqlite::Row) -> rusqlite::Result<OldRow> {
+    Ok(OldRow {
+        id: row.get(0)?,
+        path: row.get(1)?,
+        size: row.get(2)?,
+        mtime: row.get(3)?,
+        kind: row.get(4)?,
+        state: row.get(5)?,
+        hash: row.get(6)?,
+    })
 }
 
-/// Which gone row and which new file are the same file moved: alike in size, time and kind, one to one, with nothing
-/// else like either of them. In any doubt nothing is paired. Returns (index in `old`, index in `fresh`).
-fn pair_moves(old: &[OldRow], fresh: &[&Seen]) -> Vec<(usize, usize)> {
-    let mut pairs = Vec::new();
-    let mut taken: std::collections::HashSet<usize> = std::collections::HashSet::new();
-    for (at, row) in old.iter().enumerate() {
-        let old_like_this = old.iter().filter(|other| alike(row, other.size as u64, other.mtime, &other.kind)).count();
-        let new_like_this: Vec<usize> = fresh
-            .iter()
-            .enumerate()
-            .filter(|(_, file)| alike(row, file.size, file.modified, file.kind.as_str()))
-            .map(|(to, _)| to)
-            .collect();
-        if old_like_this == 1 && new_like_this.len() == 1 && !taken.contains(&new_like_this[0]) {
-            taken.insert(new_like_this[0]);
-            pairs.push((at, new_like_this[0]));
+impl OldRow {
+    /// Whether the file at this row's path is another one than when it was read.
+    fn differs(&self, file: &Seen) -> bool {
+        self.size != file.size as i64 || (self.mtime - file.modified).abs() > 1.0
+    }
+
+    fn alike(&self) -> Alike {
+        (self.size as u64, self.mtime.to_bits(), self.kind.clone())
+    }
+
+    /// Whether the file at `path`, alike in size, time and kind, is the one this row was made from. It must have the same
+    /// content, or it would be given the words, and the "nothing private in it", of a file it has nothing to do with.
+    /// Files that kept their name went with their folder, and a folder may hold a hundred gigabytes: of those only small
+    /// ones are read, where two files of one size, time and name are to be met at all, and no more than `budget` bytes.
+    fn is_now(&self, path: &Path, budget: &mut u64) -> bool {
+        let same_name = Path::new(&self.path).file_name() == path.file_name();
+        let size = self.size as u64;
+        match &self.hash {
+            // Never read: it has nothing to give away. Read by a version that kept no fingerprint: only with its folder.
+            None => same_name || self.state == "pending",
+            Some(_) if same_name && (size > SMALL || size > *budget) => true,
+            Some(hash) => {
+                if same_name {
+                    *budget -= size;
+                }
+                crate::indexer::has_hash(path, size, hash)
+            }
         }
     }
-    pairs
+}
+
+/// Files up to this size that moved with their folder are compared by content too, and how many bytes of them at once.
+const SMALL: u64 = 1 << 20;
+const BUDGET: u64 = 256 << 20;
+
+/// Which gone row and which new file are the same file moved: alike, one to one, with nothing else like either of them,
+/// and the same content when the name changed. In any doubt nothing is paired. Returns the place in `fresh` by row.
+fn pair_moves(old: &[OldRow], fresh: &[&Seen]) -> HashMap<i64, usize> {
+    let mut budget = BUDGET;
+    let mut groups: HashMap<Alike, (Vec<&OldRow>, Vec<usize>)> = HashMap::new();
+    for row in old {
+        groups.entry(row.alike()).or_default().0.push(row);
+    }
+    for (at, file) in fresh.iter().enumerate() {
+        if let Some((_, new)) = groups.get_mut(&alike(file)) {
+            new.push(at);
+        }
+    }
+    groups
+        .into_values()
+        .filter_map(|(old, new)| match (old.as_slice(), new.as_slice()) {
+            ([row], [at]) if row.is_now(&fresh[*at].path, &mut budget) => Some((row.id, *at)),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Rows that moved take their new place, new files get a row, and what is gone leaves the index. Returns how many rows
+/// were added and removed.
+fn settle_moves(
+    transaction: &rusqlite::Transaction, gone: &[OldRow], fresh: &[&Seen], moves: &HashMap<i64, usize>,
+) -> Result<(usize, usize)> {
+    let (mut added, mut removed) = (0, 0);
+    for (id, to) in moves {
+        move_row(transaction, *id, &fresh[*to].path, &fresh[*to].root)?;
+    }
+    let taken: HashSet<usize> = moves.values().copied().collect();
+    let mut insert = transaction.prepare("INSERT INTO files(path, root, kind, size, mtime) VALUES(?, ?, ?, ?, ?)")?;
+    for (_, file) in fresh.iter().enumerate().filter(|(at, _)| !taken.contains(at)) {
+        insert.execute(params![
+            file.path.to_string_lossy(),
+            file.root.to_string_lossy(),
+            file.kind.as_str(),
+            file.size as i64,
+            file.modified
+        ])?;
+        added += 1;
+    }
+    for row in gone.iter().filter(|row| !moves.contains_key(&row.id)) {
+        delete_segments(transaction, row.id)?;
+        transaction.execute("DELETE FROM files WHERE id = ?", [row.id])?;
+        removed += 1;
+    }
+    Ok((added, removed))
+}
+
+/// The file at a known path changed: what the index holds of it goes, and it waits to be read.
+fn read_again(transaction: &rusqlite::Transaction, id: i64, file: &Seen) -> Result<()> {
+    delete_segments(transaction, id)?;
+    transaction.execute(
+        "UPDATE files SET size = ?, mtime = ?, kind = ?, root = ?, state = 'pending', progress = 0, error = NULL,
+         hash = NULL WHERE id = ?",
+        params![file.size as i64, file.modified, file.kind.as_str(), file.root.to_string_lossy(), id],
+    )?;
+    Ok(())
 }
 
 /// The row of a file that moved takes its new place; everything else it holds stays.
-fn move_row(transaction: &rusqlite::Transaction, id: i64, file: &Seen) -> Result<()> {
+fn move_row(transaction: &rusqlite::Transaction, id: i64, path: &Path, root: &Path) -> Result<()> {
     transaction.execute(
         "UPDATE files SET path = ?, root = ? WHERE id = ?",
-        params![file.path.to_string_lossy(), file.root.to_string_lossy(), id],
+        params![path.to_string_lossy(), root.to_string_lossy(), id],
     )?;
     // The keyword index knows a file by its name and the two folders above it.
     transaction.execute(
         "UPDATE fts SET name = ?, original = ? WHERE rowid IN (SELECT id FROM segments WHERE file = ? AND kind = 'name')",
-        params![text::fold(&search_name(&file.path)), search_name(&file.path), id],
+        params![text::fold(&search_name(path)), search_name(path), id],
     )?;
     Ok(())
 }

@@ -22,7 +22,7 @@ use serde::Serialize;
 use serde_json::{json, Value};
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
@@ -48,6 +48,8 @@ pub struct IndexState {
     /// `fullscreen`, `saver`, `load`; or nothing.
     pub waiting_for: Option<String>,
     pub error: Option<String>,
+    /// Why documents and pictures are left waiting: the process that reads them can't be started on this computer.
+    pub no_reader: Option<String>,
     /// Seconds since 1970 when the last run ended.
     pub finished_at: Option<f64>,
     pub last_indexed: usize,
@@ -64,6 +66,10 @@ pub struct App {
     dirty: Mutex<(HashSet<PathBuf>, Instant)>,
     /// A full pass is wanted once the current run ends.
     again: AtomicBool,
+    /// How many runs in a row ended without a word. The next one goes on behind the file that did it, but not for ever.
+    broken_runs: AtomicUsize,
+    /// The app is ending: no run is started any more.
+    quitting: AtomicBool,
     /// Why indexing rests now (see `effodio_core::rest`), and whether a start was turned away meanwhile.
     rest: Mutex<Option<effodio_core::rest::Reason>>,
     owed: AtomicBool,
@@ -104,10 +110,20 @@ fn model_ready() -> bool {
     ["embeddinggemma-2-Q8_0.gguf", "mmproj-embeddinggemma-2-Q8_0.gguf"].iter().all(|name| folder.join(name).exists())
 }
 
+/// How long the app waits for the index helper before it ends: the helper gives the file it is on three seconds.
+const GOODBYE: Duration = Duration::from_secs(5);
+
 fn shutdown(app: &AppHandle) {
     let shared = state(app);
+    // Gone from the screen at once; the helper is let come to the end of what it is writing down, so that the file it is
+    // on is not taken for one that ended it.
+    for window in app.webview_windows().values() {
+        let _ = window.hide();
+    }
+    shared.quitting.store(true, Ordering::Relaxed);
     if let Some(task) = shared.index.lock().unwrap().as_ref() {
-        task.tell("stop");
+        task.tell("quit");
+        task.ended_within(GOODBYE);
     }
     for slot in [&shared.model, &shared.speed] {
         if let Some(task) = slot.lock().unwrap().as_ref() {
@@ -214,6 +230,8 @@ fn main() {
             speed: Mutex::new(None),
             dirty: Mutex::new((HashSet::new(), Instant::now())),
             again: AtomicBool::new(false),
+            broken_runs: AtomicUsize::new(0),
+            quitting: AtomicBool::new(false),
             rest: Mutex::new(None),
             owed: AtomicBool::new(false),
             watcher: Mutex::new(None),

@@ -24,16 +24,16 @@ use windows_sys::Win32::Security::Isolation::{
 };
 use windows_sys::Win32::Security::{FreeSid, PSID, SECURITY_ATTRIBUTES, SECURITY_CAPABILITIES};
 use windows_sys::Win32::System::JobObjects::{
-    AssignProcessToJobObject, CreateJobObjectW, JobObjectBasicUIRestrictions, JobObjectExtendedLimitInformation,
-    SetInformationJobObject, TerminateJobObject, JOBOBJECT_BASIC_UI_RESTRICTIONS, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
+    CreateJobObjectW, JobObjectBasicUIRestrictions, JobObjectExtendedLimitInformation, SetInformationJobObject,
+    TerminateJobObject, JOBOBJECT_BASIC_UI_RESTRICTIONS, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
     JOB_OBJECT_LIMIT_ACTIVE_PROCESS, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, JOB_OBJECT_LIMIT_PROCESS_MEMORY,
 };
 use windows_sys::Win32::System::Pipes::CreatePipe;
 use windows_sys::Win32::System::Threading::{
     CreateMutexW, CreateProcessW, DeleteProcThreadAttributeList, GetExitCodeProcess, GetProcessId,
-    InitializeProcThreadAttributeList, ReleaseMutex, ResumeThread, TerminateProcess, UpdateProcThreadAttribute,
-    WaitForSingleObject, CREATE_SUSPENDED, DETACHED_PROCESS, EXTENDED_STARTUPINFO_PRESENT, PROCESS_INFORMATION,
-    PROC_THREAD_ATTRIBUTE_CHILD_PROCESS_POLICY, PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
+    InitializeProcThreadAttributeList, ReleaseMutex, UpdateProcThreadAttribute, WaitForSingleObject,
+    CREATE_UNICODE_ENVIRONMENT, DETACHED_PROCESS, EXTENDED_STARTUPINFO_PRESENT, PROCESS_INFORMATION,
+    PROC_THREAD_ATTRIBUTE_CHILD_PROCESS_POLICY, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, PROC_THREAD_ATTRIBUTE_JOB_LIST,
     PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES, STARTF_USESTDHANDLES, STARTUPINFOEXW,
 };
 
@@ -238,14 +238,14 @@ impl Container {
 
         let mut bytes = 0usize;
         // SAFETY: the documented first call with a null list asks for the size; it fails by design.
-        unsafe { InitializeProcThreadAttributeList(null_mut(), 3, 0, &raw mut bytes) };
+        unsafe { InitializeProcThreadAttributeList(null_mut(), 4, 0, &raw mut bytes) };
         if bytes == 0 {
             return Err(io::Error::last_os_error());
         }
         let mut storage = vec![0u64; bytes.div_ceil(8)];
         let list = storage.as_mut_ptr().cast::<c_void>();
         // SAFETY: `list` points at `bytes` writable, pointer-aligned bytes.
-        if unsafe { InitializeProcThreadAttributeList(list, 3, 0, &raw mut bytes) } == FALSE {
+        if unsafe { InitializeProcThreadAttributeList(list, 4, 0, &raw mut bytes) } == FALSE {
             return Err(io::Error::last_os_error());
         }
         struct Attributes(*mut c_void);
@@ -264,7 +264,7 @@ impl Container {
         };
         let mut policy = NO_CHILD_PROCESSES;
         let attribute = |id: u32, value: *const c_void, len: usize| -> io::Result<()> {
-            // SAFETY: `list` was initialised for three attributes; `value` points at `len` bytes that live until
+            // SAFETY: `list` was initialised for four attributes; `value` points at `len` bytes that live until
             // the process is made, because every value is a local of the enclosing function.
             let done = unsafe { UpdateProcThreadAttribute(list, 0, id as usize, value, len, null_mut(), null()) };
             if done == FALSE {
@@ -279,6 +279,10 @@ impl Container {
             size_of::<SECURITY_CAPABILITIES>(),
         )?;
         attribute(PROC_THREAD_ATTRIBUTE_CHILD_PROCESS_POLICY, (&raw mut policy).cast::<c_void>(), size_of::<u32>())?;
+        // In the job from its first moment: put into it afterwards, a reader would be left behind for good whenever this
+        // program ends between the two.
+        let jobs = [job.0];
+        attribute(PROC_THREAD_ATTRIBUTE_JOB_LIST, jobs.as_ptr().cast::<c_void>(), size_of_val(&jobs))?;
         attribute(PROC_THREAD_ATTRIBUTE_HANDLE_LIST, inherit.as_ptr().cast::<c_void>(), size_of_val(&inherit))?;
 
         // SAFETY: an all-zero start-up record is valid; the fields that matter are set next.
@@ -306,10 +310,17 @@ impl Container {
             line.push(u16::from(b'"'));
         }
         line.push(0);
+        // The reader gets none of the helper's surroundings (a key or a secret may stand there): only where Windows is,
+        // and the one name Windows asks for to put the container's own folder in its place.
+        let mut surroundings: Vec<u16> = Vec::new();
+        for name in ["LOCALAPPDATA", "SystemRoot", "windir"] {
+            surroundings.extend(format!("{name}={}", system.display()).encode_utf16().chain(std::iter::once(0)));
+        }
+        surroundings.push(0);
         // SAFETY: an all-zero record is valid and is filled in by the call.
         let mut created: PROCESS_INFORMATION = unsafe { std::mem::zeroed() };
-        // SAFETY: both strings are NUL-terminated and `line` is writable; `startup` and its list are live. The
-        // program starts suspended, so it runs only once it is in the job.
+        // SAFETY: both strings are NUL-terminated and `line` is writable; the surroundings end with two NULs; `startup`,
+        // its list and what the list points at are live.
         let started = unsafe {
             CreateProcessW(
                 application.as_ptr(),
@@ -317,8 +328,8 @@ impl Container {
                 null(),
                 null(),
                 TRUE,
-                EXTENDED_STARTUPINFO_PRESENT | CREATE_SUSPENDED | DETACHED_PROCESS,
-                null(),
+                EXTENDED_STARTUPINFO_PRESENT | DETACHED_PROCESS | CREATE_UNICODE_ENVIRONMENT,
+                surroundings.as_ptr().cast::<c_void>(),
                 folder.as_ptr(),
                 &raw const startup.StartupInfo,
                 &raw mut created,
@@ -329,22 +340,7 @@ impl Container {
             return Err(io::Error::last_os_error());
         }
         let process = Owned(created.hProcess);
-        let thread = Owned(created.hThread);
-        // SAFETY: both handles are live and owned here.
-        if unsafe { AssignProcessToJobObject(job.0, process.0) } == FALSE {
-            let error = io::Error::last_os_error();
-            // SAFETY: the process never ran.
-            unsafe { TerminateProcess(process.0, 1) };
-            return Err(error);
-        }
-        // SAFETY: the thread is live and suspended.
-        if unsafe { ResumeThread(thread.0) } == u32::MAX {
-            let error = io::Error::last_os_error();
-            // SAFETY: the process handle is live.
-            unsafe { TerminateProcess(process.0, 1) };
-            return Err(error);
-        }
-        drop(thread);
+        drop(Owned(created.hThread));
         drop(child_in);
         drop(child_out);
         drop(nothing);

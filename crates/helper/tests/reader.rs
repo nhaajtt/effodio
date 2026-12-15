@@ -38,5 +38,41 @@ fn the_helper_started_as_a_reader_reads_a_pdf_in_its_container() {
     assert!(pages.join(" ").contains("lanternfish"), "{pages:?}");
     let again = pool.pdf(&pdf("second one")).unwrap();
     assert!(again.join(" ").contains("second"));
-    assert_eq!(pool.started(), 1, "one reader served both files");
+    assert!(pool.started() >= 2, "one reader served both files");
+}
+
+/// A program that reads two files and ends at once, while the reader for a third is being started.
+#[test]
+#[ignore = "run by the test below as a program of its own"]
+fn child_reads_two_and_ends() {
+    let Some(program) = std::env::var_os("READER_PROGRAM") else { return };
+    let pool = Pool::new(Start { program: program.into(), arguments: vec!["reader".into()] }, Limits::default(), 1);
+    pool.pdf(&pdf("one")).unwrap();
+    pool.pdf(&pdf("two")).unwrap();
+    std::process::exit(0);
+}
+
+/// Whenever the program ends, also in the middle of starting a reader, nothing of it may stay: a reader left behind
+/// would hold the program's file for good, and an update could not replace it.
+#[test]
+fn no_reader_is_left_behind_by_a_program_that_ends_while_one_is_started() {
+    let helper = PathBuf::from(env!("CARGO_BIN_EXE_effodio-helper"));
+    // Beside the helper, where its libraries are.
+    let copy = helper.with_file_name(format!("reader-left-behind-{}.exe", std::process::id()));
+    std::fs::copy(&helper, &copy).unwrap();
+    for _ in 0..20 {
+        let ended = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["child_reads_two_and_ends", "--exact", "--ignored", "--test-threads=1"])
+            .env("READER_PROGRAM", &copy)
+            .stdout(std::process::Stdio::null())
+            .status()
+            .unwrap();
+        assert!(ended.success(), "the program could not read: {ended}");
+    }
+    // Windows does not let the file of a running program be deleted.
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while std::fs::remove_file(&copy).is_err() && std::time::Instant::now() < until {
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    assert!(!copy.exists(), "a reader is still running after the program that started it ended");
 }

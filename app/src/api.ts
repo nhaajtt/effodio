@@ -96,6 +96,8 @@ export interface IndexState {
   failed: number;
   waiting_for: "model" | "battery" | "paused" | "fullscreen" | "saver" | "load" | null;
   error: string | null;
+  /** Why documents and pictures are left waiting: the process that reads them can't be started on this computer. */
+  no_reader: string | null;
   finished_at: number | null;
   last_indexed: number;
 }

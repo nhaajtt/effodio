@@ -5,9 +5,9 @@
 use crate::emit;
 use anyhow::{anyhow, bail, Result};
 use effodio_core::config;
-use effodio_core::readers::{images, Picture};
+use effodio_core::readers::{images, sandbox, Picture};
 use effodio_core::rusqlite::Connection;
-use effodio_core::store::Store;
+use effodio_core::store::{Store, FACES, STRIKES};
 use effodio_faces::{cosine, files, Faces, DIMENSION, SAME};
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -122,21 +122,20 @@ pub fn scan(store: &mut Store, stop: &AtomicBool) -> Result<usize> {
     if waiting.is_empty() {
         return Ok(0);
     }
-    // A run that died while it was on these pictures leaves their marks. One picture alone is the one that did it and
-    // is left out; several went together, so each is tried alone first, and the one that does it again is then alone.
-    let suspects = store.take_extra("faces")?;
-    let (waiting, batches) = if let [culprit] = suspects.as_slice() {
-        store.db.execute("INSERT OR IGNORE INTO face_scans(file) VALUES(?)", [culprit])?;
-        emit(&json!({"event": "note", "note": "a picture that stopped the face search was left out"}));
-        let rest: Vec<(i64, String)> = waiting.into_iter().filter(|(id, _)| id != culprit).collect();
-        let batches = rest.chunks(32).map(<[_]>::to_vec).collect::<Vec<_>>();
-        (rest, batches)
-    } else {
-        let (alone, rest): (Vec<_>, Vec<_>) = waiting.iter().cloned().partition(|(id, _)| suspects.contains(id));
-        let mut batches: Vec<Vec<(i64, String)>> = alone.into_iter().map(|one| vec![one]).collect();
-        batches.extend(rest.chunks(32).map(<[_]>::to_vec));
-        (waiting, batches)
-    };
+    // Runs that ended while they were on these pictures left their marks. Several went together, so each of those is
+    // tried alone first; one that was alone is tried once more at the very end, and left out when it does it again.
+    let suspects = store.take_marks(FACES)?;
+    let strikes = store.strikes(FACES)?;
+    let struck = |id: &i64| strikes.get(id).copied().unwrap_or(0);
+    let (waiting, left_out): (Vec<_>, Vec<_>) = waiting.into_iter().partition(|(id, _)| struck(id) < STRIKES);
+    if left_out.iter().any(|(id, _)| suspects.contains(id)) {
+        emit(&json!({"event": "note", "note": "a picture that stopped the face search twice was left out"}));
+    }
+    let (last, others): (Vec<_>, Vec<_>) = waiting.iter().cloned().partition(|(id, _)| struck(id) > 0);
+    let (alone, rest): (Vec<_>, Vec<_>) = others.into_iter().partition(|(id, _)| suspects.contains(id));
+    let mut batches: Vec<Vec<(i64, String)>> = alone.into_iter().map(|one| vec![one]).collect();
+    batches.extend(rest.chunks(32).map(<[_]>::to_vec));
+    batches.extend(last.into_iter().map(|one| vec![one]));
     if batches.is_empty() {
         return Ok(0);
     }
@@ -148,7 +147,7 @@ pub fn scan(store: &mut Store, stop: &AtomicBool) -> Result<usize> {
             break;
         }
         let marked: Vec<i64> = batch.iter().map(|(id, _)| *id).collect();
-        store.start_extra("faces", &marked)?;
+        store.mark(FACES, &marked)?;
         let found: Vec<(i64, Vec<effodio_faces::Face>)> = std::thread::scope(|scope| {
             let workers: Vec<_> = batch
                 .chunks(batch.len().div_ceil(8).max(1))
@@ -156,11 +155,14 @@ pub fn scan(store: &mut Store, stop: &AtomicBool) -> Result<usize> {
                     let faces = &faces;
                     scope.spawn(move || {
                         part.iter()
-                            .map(|(id, path)| {
+                            .filter_map(|(id, path)| {
                                 let seen = images::load(Path::new(path))
-                                    .and_then(|picture| faces.find(&picture.rgb, picture.width, picture.height))
-                                    .unwrap_or_default();
-                                (*id, seen)
+                                    .and_then(|picture| faces.find(&picture.rgb, picture.width, picture.height));
+                                // Not looked at is not "nobody in it": without a reader the picture waits.
+                                if seen.as_ref().is_err_and(sandbox::is_no_reader) {
+                                    return None;
+                                }
+                                Some((*id, seen.unwrap_or_default()))
                             })
                             .collect::<Vec<_>>()
                     })
@@ -168,7 +170,7 @@ pub fn scan(store: &mut Store, stop: &AtomicBool) -> Result<usize> {
                 .collect();
             workers.into_iter().flat_map(|worker| worker.join().unwrap_or_default()).collect()
         });
-        store.done_extra("faces", &marked)?;
+        store.unmark(FACES, &marked)?;
         let change = store.db.transaction()?;
         for (file, seen) in &found {
             for face in seen {

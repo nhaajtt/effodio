@@ -250,6 +250,9 @@ export async function mountSettings(container: HTMLElement): Promise<void> {
             h("div.label", h("span", t("settings.index")), h("small", indexLine)),
             h("button.button", { type: "button", onclick: () => void api.indexNow().catch(report) }, t("settings.index.now")),
           ),
+          current?.index_state.no_reader
+            ? field(t("settings.index.noReader"), h("button.button", { type: "button", onclick: () => void api.indexNow().catch(report) }, t("settings.index.retry")), t("settings.index.noReader.body", { reason: current.index_state.no_reader }))
+            : null,
           counts && counts.failed > 0
             ? field(t("settings.index.failed", { n: number(counts.failed) }), h("button.button", { type: "button", onclick: () => void api.indexRetry().catch(report) }, t("settings.index.retry")))
             : null,

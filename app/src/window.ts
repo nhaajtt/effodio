@@ -398,7 +398,7 @@ export async function mountWindow(root: HTMLElement): Promise<void> {
     field?.expect(waiting());
     status.classList.toggle("searching", state.running && !reading);
     meter.style.width = reading ? `${(state.done / state.total) * 100}%` : "";
-    current.textContent = state.running && state.current ? fileName(state.current) : state.failed > 0 ? t("status.failed", { n: number(state.failed) }) : "";
+    current.textContent = state.running && state.current ? fileName(state.current) : state.no_reader ? t("status.noReader") : state.failed > 0 ? t("status.failed", { n: number(state.failed) }) : "";
     pause.hidden = !state.running && !state.paused;
     pause.textContent = state.paused ? t("status.go") : t("status.pause");
     // The space fills with the files as soon as they are found, and their places follow as they are read.
