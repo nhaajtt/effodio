@@ -37,6 +37,11 @@ pub fn load_bytes(bytes: &[u8]) -> Result<Picture> {
     limits.max_alloc = Some(1 << 30);
     reader.limits(limits);
     let mut decoder = reader.into_decoder()?;
+    // What the picture says it is must fit in memory before anything is made for it: a header of a few bytes can claim
+    // eleven gigabytes of pixels.
+    if decoder.total_bytes() > MAX_DECODED_BYTES {
+        return Err(anyhow!(OVERSIZE));
+    }
     let orientation = decoder.orientation().unwrap_or(image::metadata::Orientation::NoTransforms);
     let mut picture = DynamicImage::from_decoder(decoder)?;
     if picture.width() > MAX_SIDE || picture.height() > MAX_SIDE {
@@ -66,9 +71,23 @@ pub fn from_dynamic(picture: DynamicImage) -> Picture {
 }
 
 pub fn decode_bytes(bytes: &[u8]) -> Result<Picture> {
-    let picture = image::load_from_memory(bytes).map_err(|error| anyhow!("can't read the picture: {error}"))?;
-    Ok(from_dynamic(picture))
+    let fail = |error: &dyn std::fmt::Display| anyhow!("can't read the picture: {error}");
+    let decoder = ImageReader::new(std::io::Cursor::new(bytes))
+        .with_guessed_format()
+        .map_err(|e| fail(&e))?
+        .into_decoder()
+        .map_err(|e| fail(&e))?;
+    if decoder.total_bytes() > MAX_DECODED_BYTES {
+        return Err(fail(&"it says it is larger than can be read safely"));
+    }
+    Ok(from_dynamic(DynamicImage::from_decoder(decoder).map_err(|e| fail(&e))?))
 }
+
+/// What is said of a picture whose header claims more pixels than can be held.
+pub const OVERSIZE: &str = "the picture says it is larger than can be read safely";
+
+/// The most pixel memory a picture may claim.
+const MAX_DECODED_BYTES: u64 = 1 << 30;
 
 /// Puts a cached picture in place whole or not at all: written beside the target first, then renamed to it, so a
 /// crash or a full disk never leaves half a picture under the name that is trusted.

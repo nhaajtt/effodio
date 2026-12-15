@@ -145,11 +145,11 @@ fn hostile_files_are_left_out_with_a_reason_and_the_files_after_them_are_indexed
     let work = tempfile::tempdir().unwrap();
     let files = work.path().join("files");
     std::fs::create_dir_all(&files).unwrap();
-    std::fs::write(files.join("a-before.pdf"), page("lanternfish before")).unwrap();
+    std::fs::write(files.join("a-before.pdf"), page(&format!("the lanternfish before the hostile files, {}", "the harbour keeps the boats safe in every storm and the harbour keeps the boats safe in every storm and the harbour keeps the boats safe in every storm and the harbour keeps the boats safe in every storm and the harbour keeps the boats safe in every storm and the harbour keeps the boats safe in every storm and the harbour keeps the boats safe in every storm and the harbour keeps the boats safe in every storm"))).unwrap();
     std::fs::write(files.join("b-form.pdf"), self_drawing_form()).unwrap();
     std::fs::write(files.join("c-picture.png"), picture_bomb()).unwrap();
     office_bomb(&files.join("d-bomb.docx"));
-    std::fs::write(files.join("e-after.pdf"), page("harbour after")).unwrap();
+    std::fs::write(files.join("e-after.pdf"), page(&format!("the harbour after the hostile files, {}", "the harbour keeps the boats safe in every storm and the harbour keeps the boats safe in every storm and the harbour keeps the boats safe in every storm and the harbour keeps the boats safe in every storm and the harbour keeps the boats safe in every storm and the harbour keeps the boats safe in every storm and the harbour keeps the boats safe in every storm and the harbour keeps the boats safe in every storm"))).unwrap();
     std::fs::write(files.join("f-after.txt"), "tomatoes after the hostile files\n").unwrap();
     let mut store = Store::open_with(&work.path().join("index.db"), None).unwrap();
     let started = std::time::Instant::now();
@@ -180,4 +180,12 @@ fn hostile_files_are_left_out_with_a_reason_and_the_files_after_them_are_indexed
     let found: i64 =
         store.db.query_row("SELECT COUNT(*) FROM fts WHERE fts MATCH 'harbour'", [], |row| row.get(0)).unwrap();
     assert!(found > 0);
+}
+
+/// What the fuzzer in CI found: a few bytes of header that claim eleven gigabytes of pixels were handed to the allocator.
+#[test]
+fn a_picture_that_claims_gigabytes_of_pixels_is_refused_before_anything_is_made_for_it() {
+    let bomb = picture_bomb();
+    assert!(effodio_core::readers::images::decode_bytes(&bomb).is_err());
+    assert!(effodio_core::readers::images::load_bytes(&bomb).is_err());
 }

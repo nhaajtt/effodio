@@ -500,10 +500,21 @@ fn pool() -> Option<&'static Pool> {
     POOL.get()
 }
 
+/// A reader that answered "this is not a file I can read" has given the last word on these very bytes: the file is left
+/// out until it changes, like one that ended the reader.
+fn settled(error: anyhow::Error) -> anyhow::Error {
+    if is_unreadable(&error) {
+        return error;
+    }
+    anyhow::Error::new(Unreadable(format!(
+        "{UNREADABLE_START} could not open this file: {error}. The file is left out until it changes."
+    )))
+}
+
 pub fn pdf_texts(path: &Path) -> Result<Vec<String>> {
     let bytes = read_file(path)?;
     match pool() {
-        Some(pool) => Ok(serde_json::from_slice(&pool.call(OP_PDF, "", &bytes)?)?),
+        Some(pool) => Ok(serde_json::from_slice(&pool.call(OP_PDF, "", &bytes).map_err(settled)?)?),
         None => pdf::page_texts_bytes(&bytes),
     }
 }
@@ -520,7 +531,7 @@ pub fn office_parts(path: &Path) -> Result<Vec<office::Part>> {
     match pool().filter(|_| !plain) {
         Some(pool) => {
             let parts: Vec<(Option<String>, String)> =
-                serde_json::from_slice(&pool.call(OP_OFFICE, &extension, &bytes)?)?;
+                serde_json::from_slice(&pool.call(OP_OFFICE, &extension, &bytes).map_err(settled)?)?;
             Ok(parts.into_iter().map(|(label, text)| office::Part { label, text }).collect())
         }
         None => office::read_bytes(&extension, bytes),
@@ -532,7 +543,15 @@ pub fn picture_with_exif(path: &Path) -> Result<(Picture, serde_json::Map<String
     let bytes = read_file(path)?;
     match pool() {
         Some(pool) => {
-            let payload = pool.call(OP_PICTURE, "", &bytes)?;
+            let payload = pool.call(OP_PICTURE, "", &bytes).map_err(|error| {
+                // A header that claims more pixels than can be held is the last word on these bytes, and no other
+                // decoder may be given them; any other refusal may still be a format only Windows can open.
+                if error.to_string().contains(images::OVERSIZE) {
+                    settled(error)
+                } else {
+                    error
+                }
+            })?;
             if payload.len() < 12 {
                 bail!("the reader gave a picture that is too short");
             }

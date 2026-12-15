@@ -61,7 +61,7 @@ jobs:
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: vendor/llama-cpu
-          key: llama-b11461-cpu-${{ hashFiles('scripts/llama-no-logits.patch', 'scripts/build-llama.cmd') }}
+          key: llama-b11461-cpu-${{ hashFiles('scripts/llama-no-logits.patch', 'scripts/build-llama.cmd', '.github/workflows/ci.yml') }}
       - uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756 # v1
         if: steps.llama.outputs.cache-hit != 'true'
       - name: llama.cpp (build)
@@ -78,6 +78,7 @@ jobs:
           copy /y vendor\llama.cpp\include\llama.h vendor\llama-cpu\include\ >nul
           copy /y vendor\llama.cpp\ggml\include\*.h vendor\llama-cpu\include\ >nul
           copy /y vendor\llama.cpp\tools\mtmd\mtmd.h vendor\llama-cpu\include\ >nul
+          copy /y vendor\llama.cpp\tools\mtmd\mtmd-helper.h vendor\llama-cpu\include\ >nul
       - name: Interface (the app embeds it)
         working-directory: app
         run: |
