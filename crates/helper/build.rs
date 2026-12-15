@@ -5,7 +5,9 @@ fn main() {
     if std::env::var("CARGO_CFG_TARGET_ENV").as_deref() != Ok("msvc") {
         return;
     }
-    for library in ["llama", "mtmd", "ggml", "ggml-base", "shell32", "crypt32", "ws2_32", "ole32", "oleaut32", "userenv"] {
+    for library in
+        ["llama", "mtmd", "ggml", "ggml-base", "shell32", "crypt32", "ws2_32", "ole32", "oleaut32", "userenv"]
+    {
         println!("cargo:rustc-link-arg-bins=/DELAYLOAD:{library}.dll");
     }
     println!("cargo:rustc-link-arg-bins=delayimp.lib");

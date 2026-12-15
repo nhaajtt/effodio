@@ -197,7 +197,8 @@ curl -H "Authorization: Bearer <token>" "http://127.0.0.1:47600/search?q=lightho
 After that: only this computer can reach it (it listens on 127.0.0.1, never on the network); every request needs the
 token from Settings (a token works for 90 days, then Settings offers a new one; a token made by an older version, which
 has no date, gets the date it is first seen and ends 90 days after); it answers `GET /search` and `GET /status` and nothing
-else; it can't change or read your files, only return what a search returns (paths, excerpts, places).
+else; it can't change or read your files. `/search` returns the path of each file, the place in it and the words around the
+match, and nothing else Effodio knows about the file; `/status` says only that the door is open.
 
 What `/search` gives is what the assistants' door gives (see below), no more: only files in the folders you gave to an
 assistant that is switched on, only files that were looked at for private data and had nothing, and the text that is about
@@ -248,7 +249,7 @@ learned and nothing leaves the computer. A finding says what a place looks like 
   nothing is touched and the page says so; the file stays where it is.
 - It reads the text Effodio already reads (documents, PDF text, text in pictures, and the words said in recordings and
   videos once they are written down). A file can be in one of three states: looked at and clean, looked at and with
-  findings, or not known, with the reason (a recording not listened to yet, a picture whose words were not read, a file that
+  findings, or not known, with the reason (a recording not listened to yet or that FFmpeg could not read, a picture whose words were not read, a file that
   could not be read or that another program holds open). Only "clean" opens a door: files that are not known are never
   handed to an assistant or to the local door. Looking again at a file that cannot be read keeps what was known about it.
   Words that Windows reads from the scanned pages of a PDF are looked at only when they are about to leave (the last gate
@@ -286,9 +287,10 @@ secret in the environment variable `EFFODIO_ASSISTANT_SECRET`. `assistant list`,
   page of a file, a file name) is looked at for private data once more; a hit stays here and the answer says that
   something was held back.
 - Switching an assistant off, removing it, or reaching its end date stops it at its very next request, also in the middle
-  of a connection. The secret is stored only as a hash. No network port is opened. The limit on requests is counted from
-  the record that is kept anyway, so starting the door again does not start the count again.
-- The log of what it asked and which files it got is kept in the locked index and can be emptied.
+  of a connection. The secret is stored only as a hash. No network port is opened. The limit on requests is counted in the
+  index for each assistant, so starting the door again, or emptying the log, does not start the count again.
+- The log of what it asked and which files it got is kept in the locked index for at least 30 days and can be emptied.
+  Requests that are turned away one after another are one line in it, so they cannot push out what was given.
 - Not covered: a program that runs as you can read your disk without asking Effodio. The grant limits what an
   assistant gets by asking this server, nothing more.
 - Tested with the official MCP client library for Python over standard input and output (`bench/assistants_matrix.py`).
@@ -388,7 +390,7 @@ promise otherwise; to be sure, encrypt the whole drive (BitLocker) and clear the
 | `Backups\index-1..3.db` | daily copies of the index | Yes, the same key, page for page |
 | `Backups\damaged-*.db` | a damaged index, kept for you | Yes, it was locked when it was made |
 | `key.bin` | the key | Wrapped by Windows for your account (and for Windows Hello when on) |
-| `config.json` | folders chosen, rules, hotkey, the door's token (the settings you had before your last change are kept beside it as `config.json.previous`, and used, with a note in the window, if it cannot be read) | Yes, wrapped by Windows for your account |
+| `config.json` | folders chosen, rules, hotkey, the door's token (the settings you had before your last change are kept beside it as `config.json.previous`, and used, with a note in the window and the local door switched off, if it cannot be read) | Yes, wrapped by Windows for your account |
 | `Cache\thumbs`, `faces`, `pages`, `frames` | pictures cut from your files | Yes, each file ChaCha20-Poly1305 under a key made from the main one; the window gets them through the app, not as files |
 | `Cache\work` | a recording as sound, for the few minutes another program needs it | **No**: those programs can only read a plain file. Zeroed and deleted right after, and anything a stop left behind is removed at the next start |
 | `Cache\examples` | a picture you dropped to search by | **No**: the search reads it as a file; removed at the next start after 10 minutes |

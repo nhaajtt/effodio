@@ -122,6 +122,20 @@ A word found in more than 5% of the segments (at least 500) is left out of the k
 rarer word, and otherwise only the newest 2,000 segments holding it are looked at. This costs nothing on the 200-file
 benchmark (no word reaches the 500 floor).
 
+## A new reader for every file: what it costs
+
+Processor time of all processes together, three rounds in turns with a build that kept one reader for all files (4ebc88b).
+
+| | one reader | a new one for each file | |
+|---|---|---|---|
+| 5,000 made-up files, a stand-in for the model (3,501 readers) | 76.0 s (74.6 to 77.3) | 101.9 s (100.0 to 104.9) | +34% |
+| 200 of them with the real model on the processor (about 140 readers) | 1,076 s (1,015 to 1,170) | 1,163 s (1,121 to 1,198) | +8% |
+
+The first row is the cost itself, about 7 ms for each file that needs the reader. In the second row the model takes nearly all the
+time; the rounds of one build differ by more than the two builds do, so the 8% is not a measure of the readers, which
+account for about one second of it. With the model on a graphics card, the processor does less and the share is larger;
+that was not measured.
+
 ## Windows change journal: tried, taken out
 
 Reading the NTFS change journal at start, to list again only the folders that changed, was built and checked equal to a full walk (made-up tree of 20,000 files in 400 folders; before each of 10 starts, 1,200 random changes to files and 6 folder changes, on a drive other programs were writing to). It needed no crawl in 10 of 10 starts, but it took 5.03 s on average (4.85 to 5.15) against 0.133 s (0.115 to 0.149) for the full walk, because the changes touch 380 to 393 of the 400 folders and each of those is listed again. Warm only: the file cache could not be emptied without administrator rights, so a cold start on a slow disk was not measured. Because it is not clearly shorter, it is not in the program.

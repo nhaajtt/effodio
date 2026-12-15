@@ -7,6 +7,12 @@
   no network, no right to open or write your files and no sight of the key or the index. A PDF that makes a program crash or
   hang (a page tree that contains itself, a form that draws itself) used to end the indexing for good: the next start died at
   the same file. Now that file alone is marked "could not be read", with the reason, and the next files are read.
+- Each file gets a new reader, which ends after it: a file that takes over its reader finds no other file there.
+- Only the file's own doing is held against it: it ended the reader twice while it was read alone, or it cannot be opened.
+  Quitting, a power cut or a blue screen in the middle of a file costs nothing, the file is read at the next start. A reader
+  that cannot be started leaves the files waiting, and the window says why. A file that takes too long gets one more go
+  with three times as long. A PDF whose pages cannot be drawn keeps the words that were read. "Try them again" in Settings
+  takes the files that were left out back in.
 
 **"Not looked at" is not "clean"**
 - Exposed now has three states for a file: clean, has findings, not known (with the reason). Recordings, videos, pictures whose
@@ -17,16 +23,27 @@
   more on its way out; a hit stays, and the answer says that something was held back.
 - The local search door gives what the assistants' door gives (the folders given to assistants, files looked at and clean),
   not the whole index. A token without a date from an older version gets the date it is first seen and ends after 90 days.
-  The limit on an assistant's requests holds over restarts of its door.
+  It returns the path, the place and the words around the match, no longer where and with what camera a picture was taken,
+  and its status says only that it is open.
+- The limit on an assistant's requests holds over restarts of its door, and is counted apart from the record. The record
+  keeps at least 30 days, and requests that are turned away cannot push out what was given.
+- The look for private data sees what someone who reads the text sees: a card number with invisible characters in it, in
+  digits of another script or style, or one digit to a line is found, and long texts are looked at to the end. On the
+  generated corpus of docs/BENCHMARK.md it finds the same and raises the same nine false alarms as before.
+- A recording FFmpeg could not read is "not known", no longer "clean".
 
 **Moved files**
 - A file that moved (or a renamed folder) keeps its row: the faces named by hand, the words read and the vectors stay, and the
   file is not read again. This holds when the app is running too, where the watcher tells one path at a time (the old
   one gone, the new one seen, in any order), and when the two arrive in two rounds (the copy first, the original deleted later).
+- A different file that happens to have the size and time of one that went does not get its words: with another name the
+  content has to be the same too (docs/SAFETY.md says what is compared when the name stayed).
+- Deleting a folder of 30,000 files while the app runs took 43 seconds in a test build and now takes less than one.
 
 **A file that kills the helper**
-- Before the helper starts on a file it leaves a mark; a run that finds the mark of a run that died marks that file "could
-  not be read", with the reason, leaves it alone until it changes, and goes on. The same for the face search and for speech.
+- Before the helper starts on a file it leaves a mark; a run that finds the mark of a run that died reads that file last
+  and alone. If the helper dies on it again, the file is marked "could not be read", with the reason, and left alone until it
+  changes or you choose to try it again. The same for the face search and for speech.
 - Pictures in formats only Windows can open (HEIC, AVIF, RAW), the pages of scanned PDFs drawn as pictures, and the words
   Windows reads in them are now done by the reader process too. FFmpeg and the speech program stay outside the container
   (docs/SAFETY.md says why).
@@ -34,7 +51,8 @@
 **Smaller**
 - An index locked with a key, opened by a program without the key, is refused with a sentence instead of being set aside as damaged.
 - The settings file is written whole and flushed before it replaces the old one, and the one before is kept as
-  `config.json.previous`; if the new file cannot be read, that one is used and the window says so.
+  `config.json.previous`; if the new file cannot be read, that one is used, with the local door switched off, and the window
+  says so.
 
 **A file is never lost for good**
 - "Move to Recycle Bin" (Exposed secrets) could delete a file for good, without asking, on a network drive, a stick, a
