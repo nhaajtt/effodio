@@ -110,6 +110,18 @@ fn squash(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
+/// Words kept as text: a dash in front of a letter is dropped, or reading the words again would take it for an exclusion.
+fn kept(words: &str) -> String {
+    words
+        .split(' ')
+        .map(|word| match word.strip_prefix('-') {
+            Some(rest) if rest.chars().next().is_some_and(char::is_alphabetic) => rest,
+            _ => word,
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 /// Splits on spaces, keeping "quoted words" together (the quotes stay on the token).
 fn tokens(input: &str) -> Vec<String> {
     let mut out = Vec::new();
@@ -202,7 +214,7 @@ pub fn parse(input: &str, now: f64) -> Query {
         }
         if token.len() > 2 && token.starts_with('"') && token.ends_with('"') {
             // A quote inside the phrase is no part of the words: reading the words again must change nothing.
-            let phrase = squash(&token.trim_matches('"').replace('"', ""));
+            let phrase = kept(&squash(&token.trim_matches('"').replace('"', "")));
             if !phrase.is_empty() {
                 query.phrases.push(phrase.clone());
                 words.push(phrase);
@@ -217,7 +229,7 @@ pub fn parse(input: &str, now: f64) -> Query {
             }
         }
         // An unclosed quote carries the spaces after it into the token: what is only space is no word.
-        let word = squash(&token.replace('"', ""));
+        let word = kept(&squash(&token.replace('"', "")));
         if !word.is_empty() {
             words.push(word);
         }
@@ -229,6 +241,20 @@ pub fn parse(input: &str, now: f64) -> Query {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// What is left as words is words: reading them again changes nothing. A word that starts with a dash and a letter
+    /// would be read as an exclusion the second time (found by the property test on a quote opened before "-𐦾").
+    #[test]
+    fn a_dash_in_front_of_a_kept_word_is_not_an_exclusion_when_the_words_are_read_again() {
+        for input in ["\"-\u{109be}", "\"-cat\"", "\"dog -cat\"", "\"-dog -cat", "- -a"] {
+            let once = parse(input, 0.0);
+            let again = parse(&once.text, 0.0);
+            assert_eq!(again.text, once.text, "{input:?}");
+            assert!(!again.has_filters(), "{input:?}: {again:?}");
+        }
+        // An exclusion that was written as one stays one.
+        assert_eq!(parse("dog -cat", 0.0).negative, vec!["cat"]);
+    }
 
     #[test]
     fn filters_come_out_of_the_text() {
