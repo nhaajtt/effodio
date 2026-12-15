@@ -386,12 +386,10 @@ impl Session {
             if crate::gate::clear(&self.searcher.store.db, &real, ocr).is_none() {
                 continue;
             }
-            // The last gate: everything of the hit that leaves is looked at once more.
-            if effodio_core::exposed::would_leak(&hit.to_string()) {
-                held += 1;
-                continue;
+            match door_hit(&hit) {
+                Some(given) => kept.push(given),
+                None => held += 1,
             }
-            kept.push(hit);
         }
         Ok(json!({"hits": kept, "held_back": held, "shared": folders.len()}))
     }
@@ -813,13 +811,45 @@ pub fn run(database: &Path, config: Config) -> Result<()> {
     Ok(())
 }
 
+/// What the local door gives of a hit: where the file is, the place in it, and the words around the match. Everything else
+/// Effodio knows about the file (where and when a picture was taken, the camera, names, sizes) stays here. `None` when
+/// what would leave looks like private data: the last gate, on each text as it is read, not as JSON writes it.
+fn door_hit(hit: &Value) -> Option<Value> {
+    let path = hit["path"].as_str()?;
+    let excerpt = hit["excerpt"].as_str().unwrap_or_default();
+    // The marks around the words that matched would stand in the middle of a number.
+    let leaks = [path, &excerpt.replace(['«', '»'], "")].into_iter().any(effodio_core::exposed::would_leak);
+    (!leaks).then(|| json!({"path": path, "loc": hit["loc"], "excerpt": excerpt}))
+}
+
 #[cfg(test)]
 mod tests {
-    use super::best_of;
+    use super::{best_of, door_hit};
     use serde_json::json;
 
     fn file(id: i64, size: u64, info: serde_json::Value) -> serde_json::Value {
         json!({"file": id, "size": size, "info": info})
+    }
+
+    #[test]
+    fn the_local_door_gives_the_path_the_place_and_the_words_and_nothing_else() {
+        let hit = json!({"file": 7, "path": "C:\\Docs\\IMG_1.jpg", "loc": 2.0, "excerpt": "«sunset» at home", "size": 9,
+            "info": {"lat": 37.33527, "lon": -121.88121, "camera": "Apple iPhone 15", "taken": "2025:03:01 10:00:00"}});
+        let given = door_hit(&hit).expect("nothing private in it");
+        assert_eq!(given, json!({"path": "C:\\Docs\\IMG_1.jpg", "loc": 2.0, "excerpt": "«sunset» at home"}));
+    }
+
+    /// The gate looks at the text as it is read: JSON would hide the line ends of a key, and the marks around the words
+    /// that matched would cut a number in two.
+    #[test]
+    fn the_local_door_holds_back_a_hit_with_something_private_in_it() {
+        let key =
+            format!("-----BEGIN PRIVATE {}-----\n{}\n-----END PRIVATE {0}-----", "KEY", "MIIEvQIBADANBgkq".repeat(8));
+        for text in [key.as_str(), "password: Hoa-Sen-2291\nuser: anna", "my card «4539» 1488 0343 6467 thanks"] {
+            assert_eq!(door_hit(&json!({"path": "C:\\Docs\\a.txt", "loc": null, "excerpt": text})), None, "{text}");
+        }
+        let name = "C:\\Docs\\card 4539 1488 0343 6467.txt";
+        assert_eq!(door_hit(&json!({"path": name, "loc": null, "excerpt": "nothing"})), None);
     }
 
     #[test]

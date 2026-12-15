@@ -137,11 +137,45 @@ fn a_path_inside_the_folder_is_judged_by_its_real_name_and_everything_else_is_th
     assert_eq!(assistants::judge(&a.join("two.txt").to_string_lossy(), &assistant, false), Err(Denied));
 }
 
+fn empty_log() -> rusqlite::Connection {
+    let db = rusqlite::Connection::open_in_memory().unwrap();
+    db.execute_batch(assistants::SCHEMA).unwrap();
+    db
+}
+
 #[test]
-fn the_rate_is_limited() {
-    let mut rate = assistants::Rate::new(3);
-    assert!(rate.allow() && rate.allow() && rate.allow());
-    assert!(!rate.allow());
+fn the_rate_is_limited_by_the_assistant_not_by_its_name_or_the_log() {
+    let db = empty_log();
+    assert!((0..3).all(|_| assistants::take_turn(&db, "one", 3)));
+    assert!(!assistants::take_turn(&db, "one", 3));
+    // Emptying the log gives nothing back, and another assistant has its own count.
+    assistants::clear_log(&db).unwrap();
+    assert!(!assistants::take_turn(&db, "one", 3));
+    assert!(assistants::take_turn(&db, "two", 3));
+    // A minute later the first one is let in again.
+    db.execute("UPDATE assistant_rate SET at = at - 61", []).unwrap();
+    assert!(assistants::take_turn(&db, "one", 3));
+    // The clock was set back an hour: what was counted before does not hold it back for an hour.
+    db.execute("UPDATE assistant_rate SET at = at + 3600", []).unwrap();
+    assert!((0..3).all(|_| assistants::take_turn(&db, "one", 3)));
+    // Without its count nothing is given.
+    db.execute_batch("DROP TABLE assistant_rate").unwrap();
+    assert!(!assistants::take_turn(&db, "three", 3));
+}
+
+#[test]
+fn requests_turned_away_do_not_push_out_what_was_given() {
+    let db = empty_log();
+    let given = vec!["C:\\Docs\\diary.txt".to_string()];
+    for _ in 0..600 {
+        assistants::log(&db, "Reader", "read", "diary", &given, "").unwrap();
+    }
+    for _ in 0..assistants::LOG_KEEP + 10 {
+        assistants::log_turned_away(&db, "Reader", "read", assistants::TOO_MANY).unwrap();
+    }
+    let count = |what: &str| -> i64 { db.query_row(what, [], |r| r.get(0)).unwrap() };
+    assert_eq!(count("SELECT COUNT(*) FROM assistant_log WHERE files LIKE '%diary%'"), 600);
+    assert_eq!(count("SELECT COUNT(*) FROM assistant_log"), 601);
 }
 
 fn anna() -> Guard {
@@ -242,20 +276,27 @@ fn a_folder_that_became_too_wide_gives_nothing_at_the_next_request() {
 }
 
 #[test]
-fn the_log_keeps_the_newest_lines_and_cannot_be_written_without_its_table() {
+fn the_log_keeps_a_month_and_the_newest_lines_and_cannot_be_written_without_its_table() {
     let db = rusqlite::Connection::open_in_memory().unwrap();
     assert!(
         assistants::log(&db, "a", "read", "x", &[], "").is_err(),
         "no table: the record fails, so nothing may be given"
     );
     db.execute_batch(assistants::SCHEMA).unwrap();
+    let count = || -> i64 { db.query_row("SELECT COUNT(*) FROM assistant_log", [], |r| r.get(0)).unwrap() };
+    db.execute_batch("BEGIN").unwrap();
     for n in 0..(assistants::LOG_KEEP + 500) {
         assistants::log(&db, "a", "read", &format!("n{n}"), &[], "").unwrap();
     }
-    let kept: i64 = db.query_row("SELECT COUNT(*) FROM assistant_log", [], |r| r.get(0)).unwrap();
-    assert!((10_000..=assistants::LOG_KEEP).contains(&kept), "{kept}");
-    let newest = assistants::read_log(&db, 1).unwrap();
-    assert_eq!(newest[0].asked, format!("n{}", assistants::LOG_KEEP + 499));
+    db.execute_batch("COMMIT").unwrap();
+    assert_eq!(count(), assistants::LOG_KEEP + 500, "lines of the last month stay, however many");
+    // A month later the oldest go, and the newest stay.
+    db.execute("UPDATE assistant_log SET at = at - ?", [assistants::LOG_AGE + 60.0]).unwrap();
+    for n in 0..10 {
+        assistants::log(&db, "a", "read", &format!("later{n}"), &[], "").unwrap();
+    }
+    assert_eq!(count(), assistants::LOG_KEEP);
+    assert_eq!(assistants::read_log(&db, 1).unwrap()[0].asked, "later9");
 }
 
 #[test]

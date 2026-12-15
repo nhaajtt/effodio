@@ -21,6 +21,8 @@ CREATE TABLE IF NOT EXISTS assistant_log(
     files TEXT NOT NULL,
     note TEXT NOT NULL DEFAULT ''
 );
+CREATE TABLE IF NOT EXISTS assistant_rate(who TEXT NOT NULL, at REAL NOT NULL);
+CREATE INDEX IF NOT EXISTS assistant_rate_who ON assistant_rate(who, at);
 ";
 
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
@@ -431,42 +433,28 @@ fn links(path: &Path) -> Option<u32> {
 
 // ------------------------------------------------------------------------------------------ rate and log
 
-/// How many requests of this assistant the log holds for the last minute. A request that was refused for coming too
-/// often is not counted, so that an assistant that keeps asking is let in again a minute after it stops. The log is kept
-/// whatever happens to the program that answers, so starting that program again does not start the count again.
-pub fn requests_in_the_last_minute(db: &Connection, assistant: &str) -> usize {
-    let now =
-        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.0);
-    db.query_row(
-        "SELECT COUNT(*) FROM assistant_log WHERE assistant = ? AND at > ? AND note != 'too many requests'",
-        params![assistant, now - 60.0],
-        |row| row.get::<_, i64>(0),
+/// Takes one of the `per_minute` requests an assistant (by its id) has in any minute; false when they are used up. A
+/// request that is turned away takes none, so an assistant that keeps asking is let in again a minute after its last
+/// answer. The count is kept in the index, apart from the log: starting the program that answers again, another assistant
+/// with the same name, or a log that is emptied does not start it anew. If it cannot be kept, nothing is given.
+pub fn take_turn(db: &Connection, id: &str, per_minute: u32) -> bool {
+    take_turn_at(db, id, per_minute, seconds())
+}
+
+fn take_turn_at(db: &Connection, id: &str, per_minute: u32, now: f64) -> bool {
+    // A time still to come is from before the clock was set back, and would hold its place until then.
+    let _ = db.execute("DELETE FROM assistant_rate WHERE at <= ?1 - 60 OR at > ?1 + 1", [now]);
+    // One statement, so that two programs of the same assistant cannot both take the last one.
+    db.execute(
+        "INSERT INTO assistant_rate(who, at) SELECT ?1, ?2
+         WHERE (SELECT COUNT(*) FROM assistant_rate WHERE who = ?1) < ?3",
+        params![id, now, per_minute],
     )
-    .unwrap_or(0) as usize
+    .is_ok_and(|rows| rows == 1)
 }
 
-/// At most `per_minute` requests in any minute, counted in this process only (see `requests_in_the_last_minute` for the
-/// count that holds over restarts).
-pub struct Rate {
-    seen: std::collections::VecDeque<std::time::Instant>,
-    per_minute: usize,
-}
-
-impl Rate {
-    pub fn new(per_minute: usize) -> Rate {
-        Rate { seen: Default::default(), per_minute }
-    }
-    pub fn allow(&mut self) -> bool {
-        let now = std::time::Instant::now();
-        while self.seen.front().is_some_and(|t| now.duration_since(*t).as_secs() >= 60) {
-            self.seen.pop_front();
-        }
-        if self.seen.len() >= self.per_minute {
-            return false;
-        }
-        self.seen.push_back(now);
-        true
-    }
+fn seconds() -> f64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.0)
 }
 
 /// One line of the log: who, when, which tool, what was asked, which files were given.
@@ -481,16 +469,53 @@ pub struct Entry {
     pub note: String,
 }
 
-/// The most lines the log keeps; the oldest go first, so the newest 20,000 stay (never fewer than 10,000).
+/// Lines stay at least this long, in seconds, and the newest `LOG_KEEP` stay however old they are.
+pub const LOG_AGE: f64 = 30.0 * 86_400.0;
 pub const LOG_KEEP: i64 = 20_000;
+/// The log never grows past this many lines.
+pub const LOG_MOST: i64 = 1_000_000;
 
+pub const TOO_MANY: &str = "too many requests";
+pub const SWITCHED_OFF: &str = "switched off or ended";
+
+/// Writes down what was asked and which files were given.
 pub fn log(db: &Connection, assistant: &str, tool: &str, asked: &str, files: &[String], note: &str) -> Result<()> {
-    let at = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.0);
     db.execute(
         "INSERT INTO assistant_log(at, assistant, tool, asked, files, note) VALUES(?, ?, ?, ?, ?, ?)",
-        params![at, assistant, tool, asked.chars().take(300).collect::<String>(), serde_json::to_string(files)?, note],
+        params![
+            seconds(),
+            assistant,
+            tool,
+            asked.chars().take(300).collect::<String>(),
+            serde_json::to_string(files)?,
+            note
+        ],
     )?;
-    db.execute("DELETE FROM assistant_log WHERE id <= (SELECT MAX(id) FROM assistant_log) - ?", [LOG_KEEP])?;
+    trim_log(db, seconds())
+}
+
+/// The oldest lines go, a few at a time, so that a line written costs the same however long the log is.
+fn trim_log(db: &Connection, now: f64) -> Result<()> {
+    db.execute(
+        "DELETE FROM assistant_log WHERE id IN (SELECT id FROM assistant_log ORDER BY id LIMIT 100)
+         AND ((at < ?1 AND id <= (SELECT MAX(id) FROM assistant_log) - ?2)
+              OR id <= (SELECT MAX(id) FROM assistant_log) - ?3)",
+        params![now - LOG_AGE, LOG_KEEP, LOG_MOST],
+    )?;
+    Ok(())
+}
+
+/// Writes down that a request was turned away (`why`). Requests turned away one after another for the same reason are one
+/// line with the time of the last, so that asking and asking cannot fill the log and push out what was given.
+pub fn log_turned_away(db: &Connection, assistant: &str, tool: &str, why: &str) -> Result<()> {
+    let joined = db.execute(
+        "UPDATE assistant_log SET at = ?1, tool = ?2
+         WHERE id = (SELECT id FROM assistant_log WHERE assistant = ?3 ORDER BY id DESC LIMIT 1) AND note = ?4",
+        params![seconds(), tool, assistant, why],
+    )?;
+    if joined == 0 {
+        log(db, assistant, tool, "", &[], why)?;
+    }
     Ok(())
 }
 

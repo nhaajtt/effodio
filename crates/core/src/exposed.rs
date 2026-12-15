@@ -4,6 +4,8 @@
 //! again from the file when the person asks to see it (`reveal`).
 
 use sha2::{Digest, Sha256};
+use std::collections::HashSet;
+use unicode_normalization::char::{compose, is_combining_mark};
 
 /// What a finding looks like.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -70,18 +72,27 @@ pub struct Found {
     pub line: usize,
 }
 
-/// Longest piece of text that is looked at, in bytes; more is cut off (at a character).
-pub const MAX_PIECE: usize = 8 << 20;
 /// Most findings kept for one piece.
 pub const MAX_FINDINGS: usize = 200;
 
-/// Every place in `text` that looks like private data, in order.
+/// Every place in `text` that looks like private data, in order. The rules look at the text as a reader of it sees it
+/// (`Seen`); the places are those in `text` itself.
 pub fn scan(text: &str) -> Vec<Found> {
-    let mut end = text.len().min(MAX_PIECE);
-    while !text.is_char_boundary(end) {
-        end -= 1;
+    match Seen::of(text) {
+        None => rules(text),
+        Some(seen) => {
+            let mut found = rules(&seen.text);
+            let lines = Lines::new(text);
+            for f in &mut found {
+                let (start, end) = (seen.back(f.start), seen.back(f.start + f.len));
+                (f.start, f.len, f.line) = (start, end - start, lines.of(start) + 1);
+            }
+            found
+        }
     }
-    let text = &text[..end];
+}
+
+fn rules(text: &str) -> Vec<Found> {
     let lines = Lines::new(text);
     let mut found = Vec::new();
     digits(text, &lines, &mut found);
@@ -103,6 +114,138 @@ pub fn scan(text: &str) -> Vec<Found> {
         }
     }
     kept
+}
+
+/// What a character is to someone, or to a model, that reads the text.
+enum Look {
+    Itself,
+    /// Not seen at all: characters of no width, marks that only steer the direction, control codes.
+    Nothing,
+    /// Read as this plain character: digits of other scripts and styles, wide letters, odd spaces and dashes.
+    As(char),
+}
+
+fn look(c: char) -> Look {
+    let digit = |zero: u32| char::from_digit((c as u32 - zero) % 10, 10).map_or(Look::Itself, Look::As);
+    let code = c as u32;
+    match code {
+        0x09 | 0x0A | 0x0D | 0x20..=0x7E => Look::Itself,
+        0x00..=0x08 | 0x0E..=0x1F | 0x7F..=0x84 | 0x86..=0x9F => Look::Nothing,
+        0x0B | 0x0C | 0x85 | 0x2028 | 0x2029 => Look::As('\n'),
+        0xA0 | 0x1680 | 0x2000..=0x200A | 0x202F | 0x205F | 0x3000 => Look::As(' '),
+        0xAD
+        | 0x034F
+        | 0x061C
+        | 0x115F
+        | 0x1160
+        | 0x17B4
+        | 0x17B5
+        | 0x180B..=0x180F
+        | 0x200B..=0x200F
+        | 0x202A..=0x202E
+        | 0x2060..=0x206F
+        | 0x3164
+        | 0xFE00..=0xFE0F
+        | 0xFEFF
+        | 0xFFA0
+        | 0xFFF0..=0xFFFB
+        | 0x1BCA0..=0x1BCA3
+        | 0x1D173..=0x1D17A
+        | 0xE0000..=0xE0FFF => Look::Nothing,
+        0x2010..=0x2015 | 0x2043 | 0x2212 | 0xFE58 | 0xFE63 => Look::As('-'),
+        0xB2 => Look::As('2'),
+        0xB3 => Look::As('3'),
+        0xB9 => Look::As('1'),
+        0x2070 | 0x2074..=0x2079 => digit(0x2070),
+        0x2080..=0x2089 => digit(0x2080),
+        0x24EA => Look::As('0'),
+        0x2460..=0x2468 => digit(0x245F),
+        0x2776..=0x277E => digit(0x2775),
+        0x2780..=0x2788 => digit(0x277F),
+        0x278A..=0x2792 => digit(0x2789),
+        // The whole row of wide forms stands in the order of the plain ones.
+        0xFF01..=0xFF5E => char::from_u32(code - 0xFEE0).map_or(Look::Itself, Look::As),
+        // Letters for formulas: bold, italic, script and so on, capitals and small ones in turn.
+        0x1D400..=0x1D6A3 => {
+            let at = ((code - 0x1D400) % 52) as u8;
+            Look::As(if at < 26 { (b'A' + at) as char } else { (b'a' + at - 26) as char })
+        }
+        0x1D7CE..=0x1D7FF => digit(0x1D7CE),
+        0x1FBF0..=0x1FBF9 => digit(0x1FBF0),
+        _ => {
+            if let Some(zero) = ZEROS.iter().rev().find(|zero| **zero <= code).filter(|zero| code - **zero < 10) {
+                return digit(*zero);
+            }
+            // A letter whose small form takes more or fewer bytes would shift every place after it in its line.
+            let small: usize = c.to_lowercase().map(char::len_utf8).sum();
+            match (small == c.len_utf8(), c) {
+                (true, _) => Look::Itself,
+                (_, '\u{130}') => Look::As('I'),
+                (_, '\u{212A}') => Look::As('K'),
+                (_, '\u{212B}') => Look::As('A'),
+                _ => Look::As('x'),
+            }
+        }
+    }
+}
+
+/// The zero of every other script whose digits are read as digits; nine more follow each.
+const ZEROS: &[u32] = &[
+    0x0660, 0x06F0, 0x07C0, 0x0966, 0x09E6, 0x0A66, 0x0AE6, 0x0B66, 0x0BE6, 0x0C66, 0x0CE6, 0x0D66, 0x0DE6, 0x0E50,
+    0x0ED0, 0x0F20, 0x1040, 0x1090, 0x17E0, 0x1810, 0x1946, 0x19D0, 0x1A80, 0x1A90, 0x1B50, 0x1BB0, 0x1C40, 0x1C50,
+    0xA620, 0xA8D0, 0xA900, 0xA9D0, 0xA9F0, 0xAA50, 0xABF0, 0x104A0, 0x10D30, 0x11066, 0x110F0, 0x11136, 0x111D0,
+    0x112F0, 0x11450, 0x114D0, 0x11650, 0x116C0, 0x11730, 0x118E0, 0x11950, 0x11C50, 0x11D50, 0x11DA0, 0x16A60,
+    0x16AC0, 0x16B50, 0x1E140, 0x1E2F0, 0x1E4F0, 0x1E950,
+];
+
+/// A text as it is read, with the way back to the places in the text itself.
+struct Seen {
+    text: String,
+    /// (place in `text`, place in the original) wherever the distance between the two changes, in order.
+    turns: Vec<(usize, usize)>,
+}
+
+impl Seen {
+    /// `None` when the text reads just as it stands, as nearly every text does.
+    fn of(text: &str) -> Option<Seen> {
+        let changes = |c: char| !matches!(c, '\t' | '\n' | '\r' | ' '..='~') && !matches!(look(c), Look::Itself);
+        if !text.chars().any(|c| changes(c) || is_combining_mark(c)) {
+            return None;
+        }
+        let mut seen = Seen { text: String::with_capacity(text.len()), turns: vec![(0, 0)] };
+        // The character before, when a mark may still join it.
+        let mut before: Option<char> = None;
+        for (at, c) in text.char_indices() {
+            if is_combining_mark(c) {
+                // An accent written by itself: part of the letter before it, and nothing on a digit.
+                let Some(last) = before.filter(|last| last.is_alphabetic()) else { continue };
+                if let Some(joined) = compose(last, c).filter(|_| seen.text.ends_with(last)) {
+                    seen.text.pop();
+                    seen.text.push(joined);
+                    before = Some(joined);
+                }
+                continue;
+            }
+            let shown = match look(c) {
+                Look::Nothing => continue,
+                Look::Itself => c,
+                Look::As(plain) => plain,
+            };
+            let (here, there) = *seen.turns.last().expect("one from the start");
+            if at - there != seen.text.len() - here {
+                seen.turns.push((seen.text.len(), at));
+            }
+            seen.text.push(shown);
+            before = Some(shown);
+        }
+        seen.turns.push((seen.text.len(), text.len()));
+        Some(seen)
+    }
+
+    fn back(&self, at: usize) -> usize {
+        let (here, there) = self.turns[self.turns.partition_point(|(here, _)| *here <= at) - 1];
+        there + (at - here)
+    }
 }
 
 struct Lines {
@@ -128,13 +271,27 @@ impl Lines {
     fn context(&self, at: usize, text: &str) -> String {
         let line = self.of(at);
         let from = if line > 0 { self.range(line - 1, text).0 } else { 0 };
-        let to = self.range(line, text).1;
-        text[from..to].to_lowercase()
+        near(text, from, at, self.range(line, text).1)
     }
     fn own_line(&self, at: usize, text: &str) -> String {
-        let (a, b) = self.range(self.of(at), text);
-        text[a..b].to_lowercase()
+        let (from, to) = self.range(self.of(at), text);
+        near(text, from, at, to)
     }
+}
+
+/// How far from a value a word about it may stand, in bytes, in a line that never ends (a whole file in one line).
+const REACH: usize = 2000;
+
+/// `text[from..to]` around `at`, lowercased, not further than `REACH` from it.
+fn near(text: &str, from: usize, at: usize, to: usize) -> String {
+    let (mut from, mut to) = (from.max(at.saturating_sub(REACH)), to.min(at.saturating_add(REACH)));
+    while !text.is_char_boundary(from) {
+        from += 1;
+    }
+    while !text.is_char_boundary(to) {
+        to -= 1;
+    }
+    text[from..to.max(from)].to_lowercase()
 }
 
 fn push(found: &mut Vec<Found>, lines: &Lines, kind: Kind, level: Level, why: &'static str, start: usize, len: usize) {
@@ -193,6 +350,22 @@ struct Run {
     groups: Vec<(usize, usize)>,
 }
 
+impl Run {
+    /// A number written digit by digit.
+    fn spelled(&self) -> bool {
+        self.groups.len() >= 9 && self.groups.iter().all(|(a, b)| b - a == 1)
+    }
+}
+
+/// Where the next digit of a number written digit by digit stands (one to a line, with dots or commas between), when
+/// what stands at `at` is the gap after a single digit and the next one stands alone too.
+fn next_spelled(bytes: &[u8], at: usize) -> Option<usize> {
+    let gap = bytes[at..].iter().take(4).take_while(|b| b" \r\n\t-.,|/_*:".contains(b)).count();
+    let next = at + gap;
+    let alone = bytes.get(next)?.is_ascii_digit() && !bytes.get(next + 1).is_some_and(u8::is_ascii_digit);
+    ((1..=3).contains(&gap) && alone).then_some(next)
+}
+
 fn runs(text: &str) -> Vec<Run> {
     let bytes = text.as_bytes();
     let mut out = Vec::new();
@@ -208,14 +381,18 @@ fn runs(text: &str) -> Vec<Run> {
         let mut groups = Vec::new();
         let start = i;
         let mut j = i;
+        let mut spelled = true;
         loop {
             let from = j;
             while j < bytes.len() && bytes[j].is_ascii_digit() {
                 j += 1;
             }
             groups.push((from, j));
+            spelled &= j - from == 1;
             if j + 1 < bytes.len() && (bytes[j] == b' ' || bytes[j] == b'-') && bytes[j + 1].is_ascii_digit() {
                 j += 1;
+            } else if let Some(next) = spelled.then(|| next_spelled(bytes, j)).flatten() {
+                j = next;
             } else {
                 break;
             }
@@ -333,7 +510,7 @@ fn digits(text: &str, lines: &Lines, found: &mut Vec<Found>) {
             && !all_same_or_stepping(&all)
             && !SAMPLE_CARDS.contains(&std::str::from_utf8(&all).unwrap_or(""))
         {
-            let one_group = run.groups.len() == 1;
+            let one_group = run.groups.len() == 1 || run.spelled();
             let grouped = standard_groups(&run.groups);
             if one_group || grouped {
                 let near = has_any(&lines.context(run.start, text), CARD_WORDS);
@@ -350,15 +527,16 @@ fn digits(text: &str, lines: &Lines, found: &mut Vec<Found>) {
         }
         // US social security number: 3-2-4 with a word that says so, or nine digits with that word on the same line.
         let sizes: Vec<usize> = run.groups.iter().map(|(a, b)| b - a).collect();
-        if (sizes == [3, 2, 4] || sizes == [9]) && ssn_valid(&all) {
-            let context = if sizes == [9] { lines.own_line(run.start, text) } else { lines.context(run.start, text) };
+        let bare = sizes == [9] || (n == 9 && run.spelled());
+        if (sizes == [3, 2, 4] || bare) && ssn_valid(&all) {
+            let context = if bare { lines.own_line(run.start, text) } else { lines.context(run.start, text) };
             if has_any(&context, SSN_WORDS) {
                 push(found, lines, Kind::Ssn, Level::Likely, "pattern+words", run.start, len);
                 continue;
             }
         }
         // Vietnamese citizen identity number: 12 digits with a plausible province code, or the old nine digits, and a word.
-        if run.groups.len() == 1 && !dashed && (n == 12 || n == 9) {
+        if (run.groups.len() == 1 && !dashed || run.spelled()) && (n == 12 || n == 9) {
             let context = lines.context(run.start, text);
             if has_any(&context, VN_ID_WORDS) {
                 if n == 12 {
@@ -689,6 +867,7 @@ fn keys(text: &str, lines: &Lines, found: &mut Vec<Found>) {
         }
     }
     // Labelled: `api_key = value`, long and random-looking.
+    let claimed: HashSet<usize> = found.iter().map(|f| f.start).collect();
     for (at, line) in text.match_indices('\n').map(|(a, _)| a + 1).chain(std::iter::once(0)).map(|s| {
         let end = text[s..].find('\n').map_or(text.len(), |e| s + e);
         (s, &text[s..end])
@@ -716,7 +895,7 @@ fn keys(text: &str, lines: &Lines, found: &mut Vec<Found>) {
                 && digits >= 2
                 && entropy(&value) >= 3.5
                 && (value.len() - letters - digits) * 2 < value.len()
-                && found.iter().all(|f| f.start != offset)
+                && !claimed.contains(&offset)
             {
                 push(found, lines, Kind::Key, Level::Possible, "label+random", offset, value.len());
                 break;
@@ -729,15 +908,20 @@ fn private_keys(text: &str, lines: &Lines, found: &mut Vec<Found>) {
     let mut from = 0;
     while let Some(p) = text[from..].find("-----BEGIN ") {
         let start = from + p;
-        let header_end = text[start..].find("-----\n").or_else(|| text[start..].find("-----\r"));
-        let header = text[start + 11..].split("-----").next().unwrap_or("");
         from = start + 11;
+        // The header is one short line.
+        let Some(h) = text.as_bytes()[from..].iter().take(100).position(|b| *b == b'-') else { continue };
+        let header = &text[from..from + h];
         if !header.ends_with("PRIVATE KEY") && !header.ends_with("PRIVATE KEY BLOCK") {
             continue;
         }
-        let Some(h) = header_end else { continue };
-        let body_start = start + h + 5;
-        let Some(e) = text[body_start..].find("-----END ") else { continue };
+        let Some(rest) = text[from + h..].strip_prefix("-----") else { continue };
+        if !rest.starts_with(['\n', '\r']) {
+            continue;
+        }
+        let body_start = from + h + 5;
+        // No end after this one means no end after any later one.
+        let Some(e) = text[body_start..].find("-----END ") else { break };
         let body = &text[body_start..body_start + e];
         let payload: usize = body
             .lines()
@@ -868,7 +1052,9 @@ const PASSWORD_LABELS: &[&str] =
 
 fn passwords(text: &str, lines: &Lines, found: &mut Vec<Found>) {
     let mut at = 0;
-    for line in text.split('\n') {
+    // Lines (from 1) that already hold a finding.
+    let mut claimed: HashSet<usize> = found.iter().map(|f| f.line).collect();
+    for (number, line) in text.split('\n').enumerate() {
         let line_start = at;
         at += line.len() + 1;
         if line.len() > 400 {
@@ -919,7 +1105,7 @@ fn passwords(text: &str, lines: &Lines, found: &mut Vec<Found>) {
                 {
                     continue;
                 }
-                if found.iter().any(|f| f.start >= line_start && f.start < at) {
+                if !claimed.insert(number + 1) {
                     continue;
                 }
                 let offset = line_start + skipped + lead;

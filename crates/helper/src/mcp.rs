@@ -338,7 +338,8 @@ pub fn run(arguments: &[String], database: &Path) -> Result<()> {
         }
         // Switched off, removed, ended: nothing more is answered, from this very request on.
         if !door.still_allowed(&secret) {
-            let _ = assistants::log(&door.store.db, &door.assistant.name, &method, "", &[], "switched off or ended");
+            let _ =
+                assistants::log_turned_away(&door.store.db, &door.assistant.name, &method, assistants::SWITCHED_OFF);
             send(&failure(&id, -32001, "this assistant is switched off"));
             return Ok(());
         }
@@ -357,11 +358,10 @@ pub fn run(arguments: &[String], database: &Path) -> Result<()> {
             "tools/call" => {
                 let name = request["params"]["name"].as_str().unwrap_or_default().to_string();
                 let args = request["params"]["arguments"].clone();
-                if assistants::requests_in_the_last_minute(&door.store.db, &door.assistant.name)
-                    >= door.assistant.per_minute as usize
-                {
-                    // A refused request is also a request: it is written down, and nothing else happens.
-                    let _ = assistants::log(&door.store.db, &door.assistant.name, &name, "", &[], "too many requests");
+                if !assistants::take_turn(&door.store.db, &door.assistant.id, door.assistant.per_minute) {
+                    // It is written down, and nothing else happens.
+                    let _ =
+                        assistants::log_turned_away(&door.store.db, &door.assistant.name, &name, assistants::TOO_MANY);
                     json!({"jsonrpc": "2.0", "id": id, "result": {"content": [{"type": "text", "text": "Too many requests. Wait a minute."}], "isError": true}})
                 } else {
                     let (mut text, mut is_error, asked, mut given) = door.call(&name, &args);

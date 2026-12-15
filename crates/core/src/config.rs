@@ -212,10 +212,13 @@ impl Config {
             let previous = file.with_extension("json.previous");
             match Config::read_from(&previous).ok().filter(|_| previous.exists()) {
                 Some(mut before) => {
-                    before.restored_notice = Some(
-                        "Your settings file could not be read, so Effodio is using the settings you had before your last change. The unreadable file is kept as config.json.unreadable."
-                            .into(),
-                    );
+                    let mut notice = "Your settings file could not be read, so Effodio is using the settings you had before your last change. The unreadable file is kept as config.json.unreadable.".to_string();
+                    // The change that is lost may be the one that closed the door or threw its token away.
+                    if before.door.enabled || !before.door.token.is_empty() {
+                        before.door = Door { port: before.door.port, ..Door::default() };
+                        notice.push_str(" The local search door is off; if you use it, switch it on again in Settings, with a new token.");
+                    }
+                    before.restored_notice = Some(notice);
                     before
                 }
                 None => Config::default(),
@@ -313,6 +316,21 @@ impl Speed {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The copy from before the last change may be the one with the door open and a token the person threw away.
+    #[test]
+    fn a_settings_file_put_back_from_its_copy_comes_with_the_door_off() {
+        let folder = tempfile::tempdir().unwrap();
+        let file = folder.path().join("config.json");
+        let open = Door { enabled: true, port: 47_611, token: "a".repeat(64), token_made: 1_800_000_000 };
+        Config { door: open, ocr: false, ..Default::default() }.save_to(&file).unwrap();
+        Config { ocr: false, ..Default::default() }.save_to(&file).unwrap();
+        std::fs::write(&file, b"").unwrap();
+        let loaded = Config::load_from(&file);
+        assert_eq!((loaded.door.enabled, loaded.door.token.as_str(), loaded.door.port), (false, "", 47_611));
+        assert!(!loaded.ocr, "the other settings are the ones from before");
+        assert!(loaded.restored_notice.unwrap().contains("door is off"));
+    }
 
     #[test]
     fn a_door_token_expires_after_ninety_days() {

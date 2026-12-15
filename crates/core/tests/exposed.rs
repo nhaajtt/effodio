@@ -442,3 +442,110 @@ fn a_finding_never_holds_the_value_and_reveal_reads_it_again() {
     let changed = vec!["my visa card: 4539 1488 0343 6468 exp 11/28\n".to_string()];
     assert_eq!(exposed::reveal(&changed, &place), None);
 }
+
+/// A number that a person, or a model, reads as a card number, however its characters are written.
+#[test]
+fn invisible_and_look_alike_characters_do_not_hide_a_value() {
+    let plain = "my card is 4539 1488 0343 6467 thanks";
+    assert!(exposed::would_leak(plain));
+    let dressed = |zero: u32| {
+        let digit = |c: char| char::from_u32(zero + c.to_digit(10).unwrap()).unwrap();
+        plain.chars().map(|c| if c.is_ascii_digit() { digit(c) } else { c }).collect::<String>()
+    };
+    let between = |c: &str| plain.replace("45", &format!("4{c}5")).replace("64", &format!("6{c}4"));
+    let mut written = vec![
+        ("no-break spaces", plain.replace(' ', "\u{a0}")),
+        ("thin spaces", plain.replace(' ', "\u{2009}")),
+        ("long dashes", plain.replace("9 1", "9\u{2013}1").replace("8 0", "8\u{2013}0").replace("3 6", "3\u{2013}6")),
+        (
+            "one digit a line",
+            format!("my card is {} thanks", "4539148803436467".split("").collect::<Vec<_>>().join("\n")),
+        ),
+        (
+            "one digit, one dot",
+            format!("my card is {} thanks", "4539148803436467".split("").collect::<Vec<_>>().join(". ")),
+        ),
+    ];
+    for (name, c) in [
+        ("zero width space", "\u{200b}"),
+        ("zero width joiner", "\u{200d}"),
+        ("soft hyphen", "\u{ad}"),
+        ("word joiner", "\u{2060}"),
+        ("byte order mark", "\u{feff}"),
+        ("right to left mark", "\u{200f}"),
+        ("variation selector", "\u{fe0f}"),
+        ("tag character", "\u{e0041}"),
+        ("accent on a digit", "\u{301}"),
+        ("control code", "\u{1}"),
+    ] {
+        written.push((name, between(c)));
+    }
+    for (name, zero) in [
+        ("full width", 0xFF10),
+        ("Arabic-Indic", 0x660),
+        ("Persian", 0x6F0),
+        ("Devanagari", 0x966),
+        ("Thai", 0xE50),
+        ("bold", 0x1D7CE),
+        ("monospace", 0x1D7F6),
+        ("segmented", 0x1FBF0),
+    ] {
+        written.push((name, dressed(zero)));
+    }
+    let missed: Vec<&str> =
+        written.iter().filter(|(_, text)| !exposed::would_leak(text)).map(|(name, _)| *name).collect();
+    assert!(missed.is_empty(), "a card number written like this passes: {missed:?}");
+}
+
+/// The place found is the place in the text itself, whatever stands around and inside the value.
+#[test]
+fn a_value_among_invisible_characters_is_shown_again_from_the_text_itself() {
+    let text = "\u{feff}Ghi chu\u{301} ở nhà\u{200b}\nmật kha\u{302}\u{309}u\u{ad}: Hoa\u{200b}Sen-2291\u{200b}\nso\u{302}\u{301} thẻ 4539\u{a0}1488\u{200b}\u{a0}0343\u{a0}6467\u{2060}, hết hạn";
+    let found = exposed::scan(text);
+    let kinds: Vec<(Kind, usize)> = found.iter().map(|f| (f.kind, f.line)).collect();
+    assert_eq!(kinds, [(Kind::Password, 2), (Kind::Card, 3)]);
+    let pieces = vec![text.to_string()];
+    let shown: Vec<String> = found
+        .into_iter()
+        .map(|found| exposed::reveal(&pieces, &exposed::Place { piece: 0, found }).expect("shown again"))
+        .collect();
+    assert!(shown[0].starts_with("Hoa") && shown[0].contains("Sen-2291"), "{shown:?}");
+    assert!(shown[1].starts_with("4539") && shown[1].contains("6467"), "{shown:?}");
+}
+
+/// The end of a long text is looked at like its beginning.
+#[test]
+fn a_value_after_megabytes_of_text_is_found() {
+    let mut text = "ế".repeat(3_500_000);
+    text.push_str(" my card 4539 1488 0343 6467 ");
+    text.push_str(&"ế".repeat(400_000));
+    assert!(exposed::would_leak(&text));
+}
+
+/// Texts made to take long: the time must grow with their length, not with its square.
+#[test]
+fn a_long_text_made_to_be_slow_is_looked_at_in_seconds() {
+    const SIZE: usize = 4 << 20;
+    let labelled = ["api_", "key = aB3dE5gH7j", "K9mN2pQ4sT\n"].concat();
+    for line in [
+        "password: Hoa-Sen-2291\n",
+        "1\n",
+        "1 ",
+        "1. ",
+        "-----BEGIN PRIVATE KEY-----\n",
+        "-----BEGIN ",
+        "my card 4539 1488 0343 6467 ",
+        &labelled,
+        "abandon ",
+        "GB82 ",
+        "e\u{301}\u{200b}",
+        "mk",
+    ] {
+        let text = line.repeat(SIZE / line.len());
+        let started = std::time::Instant::now();
+        exposed::scan(&text);
+        let taken = started.elapsed().as_secs_f64();
+        println!("SLOW {:?}: {taken:.2} s", line.trim_end());
+        assert!(taken < 60.0, "{line:?} took {taken:.1} s");
+    }
+}

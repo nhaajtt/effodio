@@ -107,10 +107,8 @@ fn handle(app: &AppHandle, stream: &mut TcpStream, settings: &config::Door) {
                 Err(error) => respond(stream, "500 Internal Server Error", &json!({"error": error.to_string()})),
             }
         }
-        "/status" => match shared.serve.ask(json!({"op": "counts"}), Duration::from_secs(30)) {
-            Ok(result) => respond(stream, "200 OK", &result),
-            Err(error) => respond(stream, "500 Internal Server Error", &json!({"error": error.to_string()})),
-        },
+        // Only that the door is open: how many files there are, and of what kind, is nobody's business.
+        "/status" => respond(stream, "200 OK", &json!({"ready": true})),
         _ => respond(stream, "404 Not Found", &json!({"error": "there's /search and /status"})),
     }
 }
