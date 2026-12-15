@@ -1,6 +1,6 @@
 # Working on Effodio
 
-The build itself is in the README (Rust, Node 20+, Python 3, Visual Studio's C++ tools, llama.cpp under `vendor`).
+The build itself is in [docs/BUILD.md](docs/BUILD.md) (Rust, Node 20+, Python 3, Visual Studio's C++ tools, llama.cpp under `vendor`).
 
 ## Before a change goes in
 
