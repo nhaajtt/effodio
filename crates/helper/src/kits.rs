@@ -457,9 +457,30 @@ pub fn listen_all(store: &mut Store, stop: &AtomicBool) -> Result<usize> {
 /// The chat model and its programs that 0.5 could download (Gemma 3 4B, 2.5 GB, and llama.cpp's command-line
 /// programs). Nothing in this version uses them: answers come from the files' own sentences now.
 const RETIRED_MODEL: &str = "gemma-3-4b-it-Q4_K_M.gguf";
+const RETIRED_PROGRAMS: &str = "llama-b12283-bin-win-cpu-x64.zip";
 
-fn retired_paths() -> [PathBuf; 2] {
-    [config::models_folder().join("Tools").join("answers"), config::models_folder().join(RETIRED_MODEL)]
+fn retired_paths(models: &Path) -> Vec<PathBuf> {
+    let mut paths = vec![models.join("Tools").join("answers")];
+    for folder in [models.to_path_buf(), models.join("Pack")] {
+        paths.extend([folder.join(RETIRED_MODEL), folder.join(RETIRED_PROGRAMS)]);
+    }
+    paths
+}
+
+fn retired_bytes(models: &Path) -> u64 {
+    retired_paths(models).iter().map(|path| size_of(path)).sum()
+}
+
+fn remove_retired(models: &Path) -> u64 {
+    let before = retired_bytes(models);
+    for path in retired_paths(models) {
+        if path.is_dir() {
+            std::fs::remove_dir_all(path).ok();
+        } else {
+            std::fs::remove_file(path).ok();
+        }
+    }
+    before - retired_bytes(models)
 }
 
 fn size_of(path: &Path) -> u64 {
@@ -516,14 +537,8 @@ pub fn handle(request: &Value) -> Option<Result<Value>> {
             Ok(json!({}))
         })()),
         // What the earlier chat model left on the disk, and taking it away.
-        "retired" => Some(Ok(json!({"bytes": retired_paths().iter().map(|path| size_of(path)).sum::<u64>()}))),
-        "retired_remove" => {
-            let freed: u64 = retired_paths().iter().map(|path| size_of(path)).sum();
-            let [tools, model] = retired_paths();
-            std::fs::remove_dir_all(tools).ok();
-            std::fs::remove_file(model).ok();
-            Some(Ok(json!({"bytes": freed})))
-        }
+        "retired" => Some(Ok(json!({"bytes": retired_bytes(&config::models_folder())}))),
+        "retired_remove" => Some(Ok(json!({"bytes": remove_retired(&config::models_folder())}))),
         "kit_remove" => Some((|| {
             let kit = kit(request["kit"].as_str().unwrap_or_default())?;
             std::fs::remove_dir_all(tools(kit)).ok();
@@ -533,6 +548,35 @@ pub fn handle(request: &Value) -> Option<Result<Value>> {
             Ok(json!({}))
         })()),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod retired_tests {
+    use super::*;
+
+    #[test]
+    fn the_old_answers_model_goes_from_the_pack_too_and_nothing_else_does() {
+        let models = std::env::temp_dir().join(format!("effodio-retired-{}", std::process::id()));
+        let pack = models.join("Pack");
+        let programs = models.join("Tools").join("answers");
+        std::fs::create_dir_all(&pack).unwrap();
+        std::fs::create_dir_all(&programs).unwrap();
+        std::fs::write(programs.join("llama-cli.exe"), [0; 10]).unwrap();
+        std::fs::write(models.join(RETIRED_MODEL), [0; 100]).unwrap();
+        std::fs::write(pack.join(RETIRED_MODEL), [0; 1000]).unwrap();
+        std::fs::write(pack.join(RETIRED_PROGRAMS), [0; 10_000]).unwrap();
+        let kept = [pack.join("embeddinggemma-2-Q8_0.gguf"), pack.join("ggml-small.bin")];
+        for file in &kept {
+            std::fs::write(file, [0; 7]).unwrap();
+        }
+        assert_eq!(retired_bytes(&models), 11_110);
+        assert_eq!(remove_retired(&models), 11_110);
+        assert_eq!(retired_bytes(&models), 0);
+        assert!(!pack.join(RETIRED_MODEL).exists() && !pack.join(RETIRED_PROGRAMS).exists() && !programs.exists());
+        assert!(kept.iter().all(|file| file.exists()));
+        assert_eq!(remove_retired(&models), 0);
+        std::fs::remove_dir_all(&models).unwrap();
     }
 }
 

@@ -1,5 +1,10 @@
 # Changes
 
+## Unreleased
+
+- The old 2.5 GB answers model is now removed from the folder the install command fills (`Models\Pack`) as well. 0.6.0 left that
+  copy, with the 25 MB of programs beside it, on computers where 0.5 was installed with the command.
+
 ## 0.6.0
 
 In short: an AI assistant can be let in to some of your files, with its own key, folders and end date, and private data is
