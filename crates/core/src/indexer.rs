@@ -397,7 +397,7 @@ impl<'a, E: Embed> Indexer<'a, E> {
     }
 
     fn picture(&mut self, path: &Path, kind: FileKind) -> Result<Read> {
-        let (picture, mut info) = images::load_with_exif(path)?;
+        let (picture, mut info, reader_words) = images::load_with_words(path, self.options.ocr)?;
         info.insert("width".into(), picture.width.into());
         info.insert("height".into(), picture.height.into());
         crate::insight::look(&picture, &mut info);
@@ -405,7 +405,8 @@ impl<'a, E: Embed> Indexer<'a, E> {
         let mut whole = Segment::new(SegmentKind::Image, Modality::Image);
         whole.vector = Some(self.embed.image(&picture, budget)?);
         let mut segments = vec![whole];
-        let looked_at = self.ocr_run(&picture);
+        // The reader process has read the words already when it was asked and did the reading; else they are read here.
+        let looked_at = reader_words.unwrap_or_else(|| self.ocr_run(&picture));
         if let Some(read) = looked_at.as_ref().ok().filter(|read| Self::is_text(read)).cloned() {
             if kind == FileKind::Screenshot {
                 segments[0].excerpt = Some(text::excerpt(&read, 200));
@@ -454,10 +455,16 @@ impl<'a, E: Embed> Indexer<'a, E> {
             Err(error) if crate::readers::sandbox::is_unreadable(&error) => return Err(error),
             other => other.unwrap_or_default(),
         };
+        // Windows' PDF reader counts the pages of a PDF whose text could not be taken out; it runs in the reader process.
         #[cfg(windows)]
-        let rendered = crate::readers::winrt::PdfFile::open(path).ok();
-        #[cfg(windows)]
-        let pages = texts.len().max(rendered.as_ref().map_or(0, |r| r.pages()));
+        let pages = match texts.len() {
+            0 => match crate::readers::sandbox::render_pdf_pages(path, &[], 1280) {
+                Ok(counted) => counted.pages,
+                Err(error) if crate::readers::sandbox::is_unreadable(&error) => return Err(error),
+                Err(_) => 0,
+            },
+            known => known,
+        };
         #[cfg(not(windows))]
         let pages = texts.len();
         if pages == 0 {
@@ -467,6 +474,10 @@ impl<'a, E: Embed> Indexer<'a, E> {
         let until = if later { pages.min(self.options.max_pages) } else { pages.min(self.options.first_pages) };
         let title = file_title(path);
         let mut segments = Vec::new();
+        // Pages that are pictures come from the reader a few at a time.
+        #[cfg(windows)]
+        let mut pictures: std::collections::HashMap<usize, (Picture, Option<crate::readers::sandbox::Words>)> =
+            std::collections::HashMap::new();
         for page in from..until {
             if self.stop.load(Ordering::Relaxed) {
                 bail!("stopped");
@@ -484,14 +495,35 @@ impl<'a, E: Embed> Indexer<'a, E> {
             }
             // Little or no text: a scan, a drawing, a slide. The page is read as a picture.
             #[cfg(windows)]
-            if let Some(picture) = rendered.as_ref().and_then(|r| r.render(page, 1280).ok()) {
+            if !pictures.contains_key(&page) {
+                pictures.clear();
+                let wanted: Vec<(usize, bool)> = (page..until)
+                    .filter(|at| !texts.get(*at).is_some_and(|text| pdf::has_text(text)))
+                    .take(12)
+                    .map(|at| (at, self.options.ocr && texts.get(at).is_none_or(|text| text.trim().is_empty())))
+                    .collect();
+                match crate::readers::sandbox::render_pdf_pages(path, &wanted, 1280) {
+                    Ok(rendered) => pictures.extend(rendered.done.into_iter().map(|(at, p, w)| (at, (p, w)))),
+                    Err(error) if crate::readers::sandbox::is_unreadable(&error) => return Err(error),
+                    Err(_) => {}
+                }
+            }
+            #[cfg(windows)]
+            if let Some((picture, reader_words)) = pictures.remove(&page) {
                 if media::is_blank(&media::signature(&picture)) {
                     continue;
                 }
                 let mut segment = Segment::new(SegmentKind::Page, Modality::Image);
                 segment.loc = Some((page + 1) as f64);
                 segment.vector = Some(self.embed.image(&picture, PAGE_BUDGET)?);
-                let words = if page_text.trim().is_empty() { self.ocr(&picture) } else { Some(page_text.to_string()) };
+                let words = if page_text.trim().is_empty() {
+                    match reader_words {
+                        Some(read) => read.ok().filter(|read| Self::is_text(read)),
+                        None => self.ocr(&picture),
+                    }
+                } else {
+                    Some(page_text.to_string())
+                };
                 if let Some(words) = words {
                     segment.excerpt = Some(text::excerpt(&words, 200));
                     segment.text = Some(words);

@@ -82,6 +82,25 @@ pub fn decode(path: &Path, side: u32) -> Result<Picture> {
     pixels(&decoder, side)
 }
 
+/// The bytes of a file as a stream Windows can read, so that the file itself need not be opened by this process.
+fn stream_of(bytes: &[u8]) -> Result<InMemoryRandomAccessStream> {
+    ready();
+    let stream = InMemoryRandomAccessStream::new()?;
+    let writer = DataWriter::CreateDataWriter(&stream)?;
+    writer.WriteBytes(bytes)?;
+    writer.StoreAsync()?.get()?;
+    writer.DetachStream()?;
+    stream.Seek(0)?;
+    Ok(stream)
+}
+
+/// As `decode`, from the bytes of the file: this is what the reader process runs.
+pub fn decode_bytes(bytes: &[u8], side: u32) -> Result<Picture> {
+    let stream = stream_of(bytes)?;
+    let decoder = BitmapDecoder::CreateAsync(&stream)?.get()?;
+    pixels(&decoder, side)
+}
+
 /// The languages Windows can read text in on this computer.
 pub fn ocr_languages() -> Vec<String> {
     ready();
@@ -140,6 +159,15 @@ impl PdfFile {
     pub fn open(path: &Path) -> Result<PdfFile> {
         let file = storage_file(path)?;
         let document = PdfDocument::LoadFromFileAsync(&file)?
+            .get()
+            .map_err(|error| anyhow!("Windows can't open the PDF ({})", error.message()))?;
+        Ok(PdfFile { document })
+    }
+
+    /// As `open`, from the bytes of the file: this is what the reader process runs.
+    pub fn from_bytes(bytes: &[u8]) -> Result<PdfFile> {
+        let stream = stream_of(bytes)?;
+        let document = PdfDocument::LoadFromStreamAsync(&stream)?
             .get()
             .map_err(|error| anyhow!("Windows can't open the PDF ({})", error.message()))?;
         Ok(PdfFile { document })

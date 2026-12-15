@@ -40,6 +40,25 @@ Effodio opens them in a process of its own, `effodio-helper reader`:
 - To start, it needs to read and run the helper program and its libraries. That right is given when it starts. `effodio-helper
   reader-forget` takes it, and the container, away (the uninstaller runs it).
 
-Still read inside the helper itself: pictures in formats only Windows can open (HEIC, RAW and the like), the page
-pictures and the text reading Windows does for scanned PDFs, and the speech and video programs (FFmpeg is already its own
-process). Words read from scanned PDF pages are looked at only by the last gate, not in the list of findings.
+Pictures in formats only Windows has a codec for (HEIC, AVIF, RAW and the like), the pages of a scanned PDF drawn as
+pictures, and the words Windows reads in them, are done by the reader too. A test ends the reader in exactly those requests and
+checks that the file is left out rather than opened by the helper; another test reads an AVIF picture, a PDF page and the
+words in them in the real container. A HEIC or camera RAW file takes the same path (Windows' own decoder, handed the bytes), but
+was not tried with a file of those kinds.
+
+If the helper process itself dies on a file (a decoder that crashes in it, the model, memory that runs out), the file is
+marked before it is started, and the next run finds the mark: that file is marked "could not be read" with the reason, is left
+alone until it changes, and the files after it are read. The same goes for the face search (a mark for each picture in the
+batch it was on; when the run died on several, each is tried alone first) and for speech (one file at a time).
+
+What cannot go in the container, and why:
+
+- FFmpeg, ffprobe and the speech program run as separate processes, so a crash in them does not end the helper, and FFmpeg is
+  told to open nothing but local files. They are not in the AppContainer: they have to open the file themselves and seek in
+  it. Fed the file through a pipe instead, FFmpeg read 0 frames of a 1.5 MB MP4 whose index is at its end (the way FFmpeg
+  writes one by default). Giving a container the right to read the file would change the permissions of your own files, which
+  Effodio does not do.
+- The pictures for the previews in the window (a page of a PDF, a frame of a video) and "look again" on a file read the file
+  in the helper.
+
+Words read from scanned PDF pages are looked at only by the last gate, not in the list of findings.

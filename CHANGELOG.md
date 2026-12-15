@@ -21,7 +21,15 @@
 
 **Moved files**
 - A file that moved (or a renamed folder) keeps its row: the faces named by hand, the words read and the vectors stay, and the
-  file is not read again.
+  file is not read again. This holds when the app is running too, where the watcher tells one path at a time (the old
+  one gone, the new one seen, in any order), and when the two arrive in two rounds (the copy first, the original deleted later).
+
+**A file that kills the helper**
+- Before the helper starts on a file it leaves a mark; a run that finds the mark of a run that died marks that file "could
+  not be read", with the reason, leaves it alone until it changes, and goes on. The same for the face search and for speech.
+- Pictures in formats only Windows can open (HEIC, AVIF, RAW), the pages of scanned PDFs drawn as pictures, and the words
+  Windows reads in them are now done by the reader process too. FFmpeg and the speech program stay outside the container
+  (docs/SAFETY.md says why).
 
 **Smaller**
 - An index locked with a key, opened by a program without the key, is refused with a sentence instead of being set aside as damaged.

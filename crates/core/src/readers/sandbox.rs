@@ -27,8 +27,21 @@ const MAGIC: &[u8; 16] = b"\0effodio-reader\0";
 
 const OP_PDF: u8 = 1;
 const OP_OFFICE: u8 = 2;
-const OP_PICTURE: u8 = 3;
+#[doc(hidden)]
+pub const OP_PICTURE: u8 = 3;
 const OP_EXIF: u8 = 4;
+/// A picture in a format only Windows has a codec for (HEIC, AVIF, RAW...).
+#[doc(hidden)]
+pub const OP_WIC: u8 = 5;
+/// Pages of a PDF as pictures, by Windows' PDF reader.
+#[doc(hidden)]
+pub const OP_RENDER: u8 = 6;
+
+/// What Windows read in a picture: the words, or why they were not read.
+pub type Words = std::result::Result<String, String>;
+
+/// Where the reader puts the words it read in a picture, in the map of what the camera wrote (it is taken out again).
+const WORDS_KEY: &str = "\u{0}words";
 
 /// How long and how much the reader may take.
 #[derive(Clone, Debug)]
@@ -147,6 +160,81 @@ fn picture_payload(picture: &Picture, exif: &serde_json::Map<String, serde_json:
     out
 }
 
+/// The words Windows reads in a picture, for a reader that was asked for them (extension `ocr`).
+#[cfg(windows)]
+fn with_words(
+    extension: &str, picture: &Picture, mut exif: serde_json::Map<String, serde_json::Value>,
+) -> serde_json::Map<String, serde_json::Value> {
+    if extension == "ocr" {
+        let said = match super::winrt::ocr(picture) {
+            Ok(words) => serde_json::json!({"words": words}),
+            Err(error) => {
+                serde_json::json!({"error": format!("Windows could not read the words in the picture ({error})")})
+            }
+        };
+        exif.insert(WORDS_KEY.into(), said);
+    }
+    exif
+}
+
+#[cfg(not(windows))]
+fn with_words(
+    _extension: &str, _picture: &Picture, exif: serde_json::Map<String, serde_json::Value>,
+) -> serde_json::Map<String, serde_json::Value> {
+    exif
+}
+
+/// Pages of a PDF as pictures: the extension is `side;ocr or -;page,page!,...` (a `!` after a page asks for its words).
+/// The reply: the number of pages, the number that follow, and for each its number, size, words and pixels.
+#[cfg(windows)]
+fn render(extension: &str, bytes: &[u8]) -> Result<Vec<u8>> {
+    let mut parts = extension.splitn(3, ';');
+    let side: u32 = parts.next().and_then(|side| side.parse().ok()).unwrap_or(1280).clamp(64, 4096);
+    let wanted: Vec<(usize, bool)> = parts
+        .nth(1)
+        .unwrap_or_default()
+        .split(',')
+        .filter_map(|page| Some((page.trim_end_matches('!').parse().ok()?, page.ends_with('!'))))
+        .collect();
+    let file = super::winrt::PdfFile::from_bytes(bytes)?;
+    let mut out = Vec::new();
+    out.extend((file.pages() as u32).to_le_bytes());
+    let mut made: Vec<Vec<u8>> = Vec::new();
+    for (index, words) in wanted {
+        if index >= file.pages() {
+            continue;
+        }
+        let Ok(picture) = file.render(index, side) else { continue };
+        let said = if words {
+            match super::winrt::ocr(&picture) {
+                Ok(words) => (1u8, words),
+                Err(error) => (2u8, format!("Windows could not read the words in the picture ({error})")),
+            }
+        } else {
+            (0u8, String::new())
+        };
+        let mut one = Vec::new();
+        one.extend((index as u32).to_le_bytes());
+        one.extend((picture.width as u32).to_le_bytes());
+        one.extend((picture.height as u32).to_le_bytes());
+        one.push(said.0);
+        one.extend((said.1.len() as u32).to_le_bytes());
+        one.extend(said.1.as_bytes());
+        one.extend(&picture.rgb);
+        made.push(one);
+    }
+    out.extend((made.len() as u32).to_le_bytes());
+    for one in made {
+        out.extend(one);
+    }
+    Ok(out)
+}
+
+#[cfg(not(windows))]
+fn render(_extension: &str, _bytes: &[u8]) -> Result<Vec<u8>> {
+    bail!("this computer has no reader of PDF pages as pictures")
+}
+
 fn answer(op: u8, extension: &str, bytes: Vec<u8>) -> Result<Vec<u8>> {
     Ok(match op {
         OP_PDF => serde_json::to_vec(&pdf::page_texts_bytes(&bytes)?)?,
@@ -157,8 +245,18 @@ fn answer(op: u8, extension: &str, bytes: Vec<u8>) -> Result<Vec<u8>> {
         }
         OP_PICTURE => {
             let picture = images::load_bytes(&bytes)?;
-            picture_payload(&picture, &images::exif_bytes(&bytes))
+            picture_payload(&picture, &with_words(extension, &picture, images::exif_bytes(&bytes)))
         }
+        OP_WIC => {
+            #[cfg(windows)]
+            {
+                let picture = super::winrt::decode_bytes(&bytes, images::MAX_SIDE)?;
+                picture_payload(&picture, &with_words(extension, &picture, images::exif_bytes(&bytes)))
+            }
+            #[cfg(not(windows))]
+            bail!("this computer has no other picture codecs")
+        }
+        OP_RENDER => render(extension, &bytes)?,
         OP_EXIF => serde_json::to_vec(&images::exif_bytes(&bytes))?,
         _ => bail!("not a request this reader knows"),
     })
@@ -173,6 +271,16 @@ pub fn serve() -> std::io::Result<()> {
 /// of the parsers.
 #[doc(hidden)]
 pub fn serve_hooked(before: &dyn Fn(&[u8]) -> Option<Vec<u8>>) -> std::io::Result<()> {
+    serve_ops(&|_, bytes| before(bytes))
+}
+
+/// What a test's reader runs first: the kind of request and the bytes, and an answer that stands in for the parsers.
+#[doc(hidden)]
+pub type Hook<'a> = dyn Fn(u8, &[u8]) -> Option<Vec<u8>> + 'a;
+
+/// As `serve_hooked`, with the kind of request too (the `OP_` numbers), for tests that end the reader in one of them.
+#[doc(hidden)]
+pub fn serve_ops(before: &Hook) -> std::io::Result<()> {
     #[cfg(windows)]
     {
         // A crash is for the parent to see, not for a Windows dialog to show.
@@ -190,7 +298,7 @@ pub fn serve_hooked(before: &dyn Fn(&[u8]) -> Option<Vec<u8>>) -> std::io::Resul
     output.flush()?;
     // A page tree with thousands of levels needs more stack than a thread has by default.
     while let Some((op, extension, bytes)) = take_request(&mut input)? {
-        if let Some(payload) = before(&bytes) {
+        if let Some(payload) = before(op, &bytes) {
             put_reply(&mut output, true, &payload)?;
             continue;
         }
@@ -538,12 +646,39 @@ pub fn office_parts(path: &Path) -> Result<Vec<office::Part>> {
     }
 }
 
-/// The picture and what the camera wrote about it, from one read of the file.
-pub fn picture_with_exif(path: &Path) -> Result<(Picture, serde_json::Map<String, serde_json::Value>)> {
+/// What the reader sent back for a picture: its size, what the camera wrote, the words it read (when asked), the pixels.
+fn picture_of(payload: &[u8]) -> Result<(Picture, serde_json::Map<String, serde_json::Value>, Option<Words>)> {
+    if payload.len() < 12 {
+        bail!("the reader gave a picture that is too short");
+    }
+    let word = |at: usize| u32::from_le_bytes(payload[at..at + 4].try_into().expect("four bytes")) as usize;
+    let (width, height, exif_length) = (word(0), word(4), word(8));
+    let exif_end = 12usize.checked_add(exif_length).filter(|end| *end <= payload.len());
+    let Some(exif_end) = exif_end else { bail!("the reader gave a picture that does not add up") };
+    if width == 0 || height == 0 || width > 16_384 || height > 16_384 {
+        bail!("the reader gave a picture of a size that cannot be");
+    }
+    if payload.len() - exif_end != width * height * 3 {
+        bail!("the reader gave a picture whose pixels do not fit its size");
+    }
+    let mut exif: serde_json::Map<String, serde_json::Value> =
+        serde_json::from_slice(&payload[12..exif_end]).unwrap_or_default();
+    let words = exif.remove(WORDS_KEY).map(|said| match said["words"].as_str() {
+        Some(words) => Ok(words.to_string()),
+        None => Err(said["error"].as_str().unwrap_or("the words in the picture were not read").to_string()),
+    });
+    Ok((Picture { width, height, rgb: payload[exif_end..].to_vec() }, exif, words))
+}
+
+/// The picture and what the camera wrote about it, from one read of the file; with the words in it when `ocr` is asked
+/// and a reader did the reading (otherwise `None`, and the caller reads them).
+pub fn picture_with_exif(
+    path: &Path, ocr: bool,
+) -> Result<(Picture, serde_json::Map<String, serde_json::Value>, Option<Words>)> {
     let bytes = read_file(path)?;
     match pool() {
         Some(pool) => {
-            let payload = pool.call(OP_PICTURE, "", &bytes).map_err(|error| {
+            let payload = pool.call(OP_PICTURE, if ocr { "ocr" } else { "" }, &bytes).map_err(|error| {
                 // A header that claims more pixels than can be held is the last word on these bytes, and no other
                 // decoder may be given them; any other refusal may still be a format only Windows can open.
                 if error.to_string().contains(images::OVERSIZE) {
@@ -552,24 +687,97 @@ pub fn picture_with_exif(path: &Path) -> Result<(Picture, serde_json::Map<String
                     error
                 }
             })?;
-            if payload.len() < 12 {
-                bail!("the reader gave a picture that is too short");
-            }
-            let word = |at: usize| u32::from_le_bytes(payload[at..at + 4].try_into().expect("four bytes")) as usize;
-            let (width, height, exif_length) = (word(0), word(4), word(8));
-            let exif_end = 12usize.checked_add(exif_length).filter(|end| *end <= payload.len());
-            let Some(exif_end) = exif_end else { bail!("the reader gave a picture that does not add up") };
-            if width == 0 || height == 0 || width > 16_384 || height > 16_384 {
-                bail!("the reader gave a picture of a size that cannot be");
-            }
-            if payload.len() - exif_end != width * height * 3 {
-                bail!("the reader gave a picture whose pixels do not fit its size");
-            }
-            let exif = serde_json::from_slice(&payload[12..exif_end]).unwrap_or_default();
-            Ok((Picture { width, height, rgb: payload[exif_end..].to_vec() }, exif))
+            picture_of(&payload)
         }
-        None => Ok((images::load_bytes(&bytes)?, images::exif_bytes(&bytes))),
+        None => Ok((images::load_bytes(&bytes)?, images::exif_bytes(&bytes), None)),
     }
+}
+
+/// A picture in a format only Windows has a codec for (HEIC, AVIF, RAW...), decoded by the reader when there is one.
+#[cfg(windows)]
+pub fn wic_picture(
+    path: &Path, ocr: bool,
+) -> Result<(Picture, serde_json::Map<String, serde_json::Value>, Option<Words>)> {
+    let bytes = read_file(path)?;
+    match pool() {
+        Some(pool) => picture_of(&pool.call(OP_WIC, if ocr { "ocr" } else { "" }, &bytes)?),
+        None => Ok((super::winrt::decode_bytes(&bytes, images::MAX_SIDE)?, images::exif_bytes(&bytes), None)),
+    }
+}
+
+/// Pages of a PDF as pictures about `side` pixels on the longer side. `wanted` are page numbers from 0 and whether the
+/// words in the picture are wanted too (read by the reader when there is one, otherwise left to the caller).
+#[cfg(windows)]
+pub struct Rendered {
+    /// How many pages the PDF has, as Windows counts them.
+    pub pages: usize,
+    pub done: Vec<Page>,
+}
+
+/// A page that was made a picture: its number from 0, the picture, the words when the reader read them.
+#[cfg(windows)]
+pub type Page = (usize, Picture, Option<Words>);
+
+#[cfg(windows)]
+pub fn render_pdf_pages(path: &Path, wanted: &[(usize, bool)], side: u32) -> Result<Rendered> {
+    let bytes = read_file(path)?;
+    let Some(pool) = pool() else {
+        let file = super::winrt::PdfFile::from_bytes(&bytes)?;
+        let done = wanted
+            .iter()
+            .filter(|(index, _)| *index < file.pages())
+            .filter_map(|(index, _)| Some((*index, file.render(*index, side).ok()?, None)))
+            .collect();
+        return Ok(Rendered { pages: file.pages(), done });
+    };
+    let mut out = Rendered { pages: 0, done: Vec::new() };
+    // A dozen pages to a request keeps every reply far below what the reader may send.
+    for part in wanted.chunks(12) {
+        let list: Vec<String> =
+            part.iter().map(|(index, words)| format!("{index}{}", if *words { "!" } else { "" })).collect();
+        let payload = pool.call(OP_RENDER, &format!("{side};-;{}", list.join(",")), &bytes)?;
+        let (pages, done) = rendered_of(&payload)?;
+        out.pages = pages;
+        out.done.extend(done);
+    }
+    if wanted.is_empty() {
+        out.pages = rendered_of(&pool.call(OP_RENDER, &format!("{side};-;"), &bytes)?)?.0;
+    }
+    Ok(out)
+}
+
+#[cfg(windows)]
+fn rendered_of(payload: &[u8]) -> Result<(usize, Vec<Page>)> {
+    let mut at = 0usize;
+    let mut take = |count: usize| -> Result<&[u8]> {
+        let end = at.checked_add(count).filter(|end| *end <= payload.len());
+        let Some(end) = end else { bail!("the reader gave pages that do not add up") };
+        let part = &payload[at..end];
+        at = end;
+        Ok(part)
+    };
+    let number = |bytes: &[u8]| u32::from_le_bytes(bytes.try_into().expect("four bytes")) as usize;
+    let pages = number(take(4)?);
+    let count = number(take(4)?);
+    let mut done = Vec::new();
+    for _ in 0..count.min(64) {
+        let index = number(take(4)?);
+        let (width, height) = (number(take(4)?), number(take(4)?));
+        let state = take(1)?[0];
+        let length = number(take(4)?);
+        let words = String::from_utf8_lossy(take(length)?).into_owned();
+        if width == 0 || height == 0 || width > 16_384 || height > 16_384 {
+            bail!("the reader gave a page of a size that cannot be");
+        }
+        let rgb = take(width.saturating_mul(height).saturating_mul(3))?.to_vec();
+        let said = match state {
+            1 => Some(Ok(words)),
+            2 => Some(Err(words)),
+            _ => None,
+        };
+        done.push((index, Picture { width, height, rgb }, said));
+    }
+    Ok((pages, done))
 }
 
 pub fn exif_of(path: &Path) -> Result<serde_json::Map<String, serde_json::Value>> {

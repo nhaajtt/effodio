@@ -306,9 +306,15 @@ its pixels through a pipe, every length checked. As built:
 - When it dies or is ended (a stack overflow, a crash, running too long, using too much memory) the file is marked "could
   not be read" with the reason in plain words, it is not tried again until it changes, and the next file goes to a new
   reader. A file that ended a reader gets one more try alone in a new one, in case the one before had used up the memory.
-- Not covered: pictures in formats only Windows can open (HEIC, RAW and the like), the page pictures Windows draws for
-  scanned PDF pages, Windows' text reading for pictures, and the speech and video programs (FFmpeg is already a separate
-  process) still run in the helper itself.
+- Pictures in formats only Windows has a codec for (HEIC, AVIF, RAW and the like), the pages of a scanned PDF drawn as
+  pictures, and the words Windows reads in them, are done by the reader as well, in the same container. Tried with an AVIF
+  picture, a PDF page and the words in both; a HEIC or a camera RAW file takes the same path but was not tried with a file.
+- If the helper itself dies on a file anyway, the file is marked before it is started and the mark is found by the next run:
+  that file is marked "could not be read" with the reason, left alone until it changes, and the files after it are read.
+- Not covered: FFmpeg, ffprobe and the speech program run as separate processes of their own, but not in the container: they
+  have to open the file itself and seek in it (a video with its index at the end cannot be read from a pipe: measured, 0 of
+  1,500 frames were read), and putting them in the container would mean changing the permissions on your video files. Windows' text
+  reading and page drawing for the previews in the window, and "look again" on a file, also still run in the helper.
 
 ## Files that are moved
 

@@ -6,7 +6,7 @@ use image::{DynamicImage, ImageDecoder, ImageReader};
 use std::path::Path;
 
 /// Larger pictures are scaled down as they're read: the model looks at far fewer pixels anyway.
-const MAX_SIDE: u32 = 4096;
+pub(crate) const MAX_SIDE: u32 = 4096;
 
 /// The picture in the file, read by the reader process when there is one (see `sandbox`).
 pub fn load(path: &Path) -> Result<Picture> {
@@ -15,15 +15,25 @@ pub fn load(path: &Path) -> Result<Picture> {
 
 /// The picture and what the camera wrote about it, from one read of the file.
 pub fn load_with_exif(path: &Path) -> Result<(Picture, serde_json::Map<String, serde_json::Value>)> {
-    match super::sandbox::picture_with_exif(path) {
-        Ok(both) => Ok(both),
+    load_with_words(path, false).map(|(picture, exif, _)| (picture, exif))
+}
+
+/// As `load_with_exif`, and with the words Windows reads in the picture when `ocr` is asked and the reader process did
+/// the reading; `None` leaves the words to the caller.
+pub fn load_with_words(
+    path: &Path, ocr: bool,
+) -> Result<(Picture, serde_json::Map<String, serde_json::Value>, Option<super::sandbox::Words>)> {
+    match super::sandbox::picture_with_exif(path, ocr) {
+        Ok(all) => Ok(all),
         // The reader had to be ended for this file: no other decoder in this process may open it.
         Err(error) if super::sandbox::is_unreadable(&error) => Err(error),
         Err(error) => {
-            // HEIC, AVIF, RAW and whatever else Windows has a codec for.
+            // HEIC, AVIF, RAW and whatever else Windows has a codec for: the reader opens them too.
             #[cfg(windows)]
-            if let Ok(picture) = super::winrt::decode(path, MAX_SIDE) {
-                return Ok((picture, exif(path)));
+            match super::sandbox::wic_picture(path, ocr) {
+                Ok(all) => return Ok(all),
+                Err(second) if super::sandbox::is_unreadable(&second) => return Err(second),
+                Err(_) => {}
             }
             Err(error)
         }
