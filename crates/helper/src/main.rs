@@ -208,25 +208,28 @@ fn touch(arguments: &Arguments) -> Result<()> {
     let mut store = Store::open(&arguments.database())?;
     store.claim_vector_source(&vector_source())?;
     let stop = AtomicBool::new(false);
-    let mut walk = false;
+    let (mut walk, mut gone, mut left_out, mut seen) = (false, Vec::new(), Vec::new(), Vec::new());
     for path in &arguments.bare {
         let path = PathBuf::from(path);
         match change(&path, &config.roots, &config.rules) {
-            Change::Read(seen) => {
-                store.touch(&seen)?;
-            }
-            Change::Gone => {
-                store.forget(&path)?;
-            }
-            Change::LeftOut => {
-                store.forget_file(&path)?;
-            }
+            Change::Read(file) => seen.push(file),
+            Change::Gone => gone.push(path),
+            Change::LeftOut => left_out.push(path),
             // A folder was renamed, moved in or changed in a way only a walk can tell.
             Change::Folder => walk = true,
         }
     }
-    if walk {
-        let found = crawl(&config.roots, &config.rules, &stop);
+    // A walk tells which files stand in the folder now, so that the files that went with it are known again by their
+    // size, time and kind instead of being forgotten and read from scratch.
+    let found = if walk { Some(crawl(&config.roots, &config.rules, &stop)) } else { None };
+    if let Some(found) = &found {
+        let listed: std::collections::HashSet<&PathBuf> = seen.iter().map(|file| &file.path).collect();
+        let more: Vec<_> = found.files.iter().filter(|file| !listed.contains(&file.path)).cloned().collect();
+        seen.extend(more);
+    }
+    // All of it together: what is gone is matched with what came, whatever order the watcher gave it in.
+    store.watched(&gone, &left_out, &seen)?;
+    if let Some(found) = &found {
         store.reconcile(&config.root_paths(), &found.files)?;
     }
     let counts = store.counts()?;

@@ -296,43 +296,20 @@ impl Store {
             // A file that is gone and a new one of the same size, time and kind, one to one with nothing else
             // like it, are the same file moved: the row keeps everything it holds (faces named by hand, words
             // read, vectors) and only its place changes. In any doubt the old row goes and the new one is read.
-            let mut kinds_of: std::collections::HashMap<i64, String> = std::collections::HashMap::new();
-            for (id, ..) in &gone {
-                let kind: String =
-                    transaction.query_row("SELECT kind FROM files WHERE id = ?", [id], |row| row.get(0))?;
-                kinds_of.insert(*id, kind);
-            }
-            let same = |size: i64, mtime: f64, kind: &str, other: (u64, f64, &str)| {
-                size as u64 == other.0 && mtime.to_bits() == other.1.to_bits() && kind == other.2
-            };
+            let old: Vec<OldRow> = gone
+                .iter()
+                .map(|(id, _, size, mtime)| {
+                    let kind: String =
+                        transaction.query_row("SELECT kind FROM files WHERE id = ?", [id], |row| row.get(0))?;
+                    Ok(OldRow { id: *id, size: *size, mtime: *mtime, kind })
+                })
+                .collect::<Result<_>>()?;
             let mut moved_ids: std::collections::HashSet<i64> = std::collections::HashSet::new();
             let mut taken: std::collections::HashSet<usize> = std::collections::HashSet::new();
-            for (id, _, size, mtime) in &gone {
-                let kind = kinds_of[id].as_str();
-                let old_like_this = gone
-                    .iter()
-                    .filter(|g| same(g.2, g.3, kind, (*size as u64, *mtime, kinds_of[&g.0].as_str())))
-                    .count();
-                let new_like_this: Vec<usize> = fresh
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, f)| same(*size, *mtime, kind, (f.size, f.modified, f.kind.as_str())))
-                    .map(|(at, _)| at)
-                    .collect();
-                if old_like_this == 1 && new_like_this.len() == 1 && !taken.contains(&new_like_this[0]) {
-                    let file = fresh[new_like_this[0]];
-                    transaction.execute(
-                        "UPDATE files SET path = ?, root = ? WHERE id = ?",
-                        params![file.path.to_string_lossy(), file.root.to_string_lossy(), id],
-                    )?;
-                    // The keyword index knows a file by its name and the two folders above it.
-                    transaction.execute(
-                        "UPDATE fts SET name = ?, original = ? WHERE rowid IN (SELECT id FROM segments WHERE file = ? AND kind = 'name')",
-                        params![text::fold(&search_name(&file.path)), search_name(&file.path), id],
-                    )?;
-                    taken.insert(new_like_this[0]);
-                    moved_ids.insert(*id);
-                }
+            for (from, to) in pair_moves(&old, &fresh) {
+                move_row(&transaction, old[from].id, fresh[to])?;
+                taken.insert(to);
+                moved_ids.insert(old[from].id);
             }
             for (at, file) in fresh.iter().enumerate() {
                 if taken.contains(&at) {
@@ -390,6 +367,150 @@ impl Store {
             }
             Some(_) => Ok(false),
         }
+    }
+
+    /// What the watcher gave together, one batch: paths that are gone (a file, or a folder with all it held), files the
+    /// rules now leave out, and files seen. A gone row and a new file that are the same file moved keep the row, as in
+    /// `reconcile`. A move that arrives in two rounds (the copy seen first, the original gone later) is the same: a
+    /// forgotten row takes the place of the one row added after it that is alike and holds nothing by hand. Returns
+    /// whether something is left to read.
+    pub fn watched(&mut self, gone: &[PathBuf], left_out: &[PathBuf], seen: &[Seen]) -> Result<bool> {
+        let transaction = self.db.transaction()?;
+        let mut to_read = false;
+        // The rows that lost their place: a gone path is a file or a folder, a left-out one a file.
+        let mut lost: Vec<(i64, OldRow, bool)> = Vec::new();
+        {
+            let mut select = transaction.prepare(
+                "SELECT id, size, mtime, kind FROM files WHERE path = ?1 OR (?2 AND path LIKE ?3 ESCAPE '\\')",
+            )?;
+            for (paths, folders) in [(gone, true), (left_out, false)] {
+                for path in paths {
+                    let exact = path.to_string_lossy().into_owned();
+                    let prefix = format!("{}%", like_escape(&format!("{exact}{}", std::path::MAIN_SEPARATOR)));
+                    let rows = select.query_map(params![exact, folders, prefix], |row| {
+                        Ok(OldRow { id: row.get(0)?, size: row.get(1)?, mtime: row.get(2)?, kind: row.get(3)? })
+                    })?;
+                    for row in rows {
+                        let row = row?;
+                        if !lost.iter().any(|(id, ..)| *id == row.id) {
+                            lost.push((row.id, row, folders));
+                        }
+                    }
+                }
+            }
+        }
+        // Files seen: a known one is read again when it changed, a new one is a candidate for a moved row.
+        let mut fresh: Vec<&Seen> = Vec::new();
+        for file in seen {
+            let path = file.path.to_string_lossy().into_owned();
+            let known: Option<(i64, i64, f64)> = transaction
+                .query_row("SELECT id, size, mtime FROM files WHERE path = ?", [&path], |row| {
+                    Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+                })
+                .optional()?;
+            match known {
+                None => fresh.push(file),
+                Some((id, size, mtime)) => {
+                    if size != file.size as i64 || (mtime - file.modified).abs() > 1.0 {
+                        delete_segments(&transaction, id)?;
+                        transaction.execute(
+                            "UPDATE files SET size = ?, mtime = ?, state = 'pending', progress = 0, error = NULL,
+                             hash = NULL WHERE id = ?",
+                            params![file.size as i64, file.modified, id],
+                        )?;
+                        to_read = true;
+                    }
+                }
+            }
+        }
+        // Only what is gone can have moved; a file left out is still where it was.
+        let candidates: Vec<usize> = (0..lost.len()).filter(|at| lost[*at].2).collect();
+        let old: Vec<OldRow> = candidates
+            .iter()
+            .map(|at| OldRow {
+                id: lost[*at].1.id,
+                size: lost[*at].1.size,
+                mtime: lost[*at].1.mtime,
+                kind: lost[*at].1.kind.clone(),
+            })
+            .collect();
+        let mut settled: std::collections::HashSet<i64> = std::collections::HashSet::new();
+        let mut taken: std::collections::HashSet<usize> = std::collections::HashSet::new();
+        for (from, to) in pair_moves(&old, &fresh) {
+            move_row(&transaction, old[from].id, fresh[to])?;
+            settled.insert(old[from].id);
+            taken.insert(to);
+        }
+        for (at, file) in fresh.iter().enumerate() {
+            if taken.contains(&at) {
+                continue;
+            }
+            transaction.execute(
+                "INSERT INTO files(path, root, kind, size, mtime) VALUES(?, ?, ?, ?, ?)",
+                params![
+                    file.path.to_string_lossy(),
+                    file.root.to_string_lossy(),
+                    file.kind.as_str(),
+                    file.size as i64,
+                    file.modified
+                ],
+            )?;
+            to_read = true;
+        }
+        // The rest is forgotten, unless a row added after it, alike and holding nothing by hand, shows that the file
+        // went to a place the watcher told first: then the old row (with all it holds) takes that place.
+        let by_hand = table_exists(&transaction, "faces");
+        let lost_ids: std::collections::HashSet<i64> = lost.iter().map(|(id, ..)| *id).collect();
+        for (id, row, folders) in &lost {
+            if settled.contains(id) {
+                continue;
+            }
+            if *folders {
+                let like_this = lost
+                    .iter()
+                    .filter(|(other, o, f)| {
+                        *f && !settled.contains(other) && alike(row, o.size as u64, o.mtime, &o.kind)
+                    })
+                    .count();
+                let mut select = transaction
+                    .prepare("SELECT id, path, root FROM files WHERE id > ? AND size = ? AND mtime = ? AND kind = ?")?;
+                let later: Vec<(i64, String, String)> = select
+                    .query_map(params![row.id, row.size, row.mtime, row.kind], |r| {
+                        Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+                    })?
+                    .collect::<rusqlite::Result<_>>()?;
+                drop(select);
+                // Another row alike that was there before, or one that is going too, makes it a doubt.
+                let doubt = transaction.query_row(
+                    "SELECT COUNT(*) FROM files WHERE id <= ? AND id != ? AND size = ? AND mtime = ? AND kind = ?",
+                    params![row.id, row.id, row.size, row.mtime, row.kind],
+                    |r| r.get::<_, i64>(0),
+                )? > 0;
+                if let [(candidate, path, root)] = later.as_slice() {
+                    let named = by_hand
+                        && transaction.query_row(
+                            "SELECT COUNT(*) FROM faces WHERE file = ? AND fixed = 1",
+                            [candidate],
+                            |r| r.get::<_, i64>(0),
+                        )? > 0;
+                    if like_this == 1 && !doubt && !named && !lost_ids.contains(candidate) {
+                        delete_segments(&transaction, *candidate)?;
+                        transaction.execute("DELETE FROM files WHERE id = ?", [candidate])?;
+                        transaction
+                            .execute("UPDATE files SET path = ?, root = ? WHERE id = ?", params![path, root, id])?;
+                        transaction.execute(
+                            "UPDATE fts SET name = ?, original = ? WHERE rowid IN (SELECT id FROM segments WHERE file = ? AND kind = 'name')",
+                            params![text::fold(&search_name(Path::new(path))), search_name(Path::new(path)), id],
+                        )?;
+                        continue;
+                    }
+                }
+            }
+            delete_segments(&transaction, *id)?;
+            transaction.execute("DELETE FROM files WHERE id = ?", [id])?;
+        }
+        transaction.commit()?;
+        Ok(to_read)
     }
 
     /// A file that's gone (the watcher), or a whole folder (`path` as a prefix).
@@ -569,6 +690,57 @@ fn file_row(row: &rusqlite::Row) -> rusqlite::Result<FileRow> {
         progress: row.get(6)?,
         info: serde_json::from_str(&info).unwrap_or_default(),
     })
+}
+
+/// A row whose file is gone, as far as the matching of moves needs it.
+struct OldRow {
+    id: i64,
+    size: i64,
+    mtime: f64,
+    kind: String,
+}
+
+fn alike(old: &OldRow, size: u64, mtime: f64, kind: &str) -> bool {
+    old.size as u64 == size && old.mtime.to_bits() == mtime.to_bits() && old.kind == kind
+}
+
+/// Which gone row and which new file are the same file moved: alike in size, time and kind, one to one, with nothing
+/// else like either of them. In any doubt nothing is paired. Returns (index in `old`, index in `fresh`).
+fn pair_moves(old: &[OldRow], fresh: &[&Seen]) -> Vec<(usize, usize)> {
+    let mut pairs = Vec::new();
+    let mut taken: std::collections::HashSet<usize> = std::collections::HashSet::new();
+    for (at, row) in old.iter().enumerate() {
+        let old_like_this = old.iter().filter(|other| alike(row, other.size as u64, other.mtime, &other.kind)).count();
+        let new_like_this: Vec<usize> = fresh
+            .iter()
+            .enumerate()
+            .filter(|(_, file)| alike(row, file.size, file.modified, file.kind.as_str()))
+            .map(|(to, _)| to)
+            .collect();
+        if old_like_this == 1 && new_like_this.len() == 1 && !taken.contains(&new_like_this[0]) {
+            taken.insert(new_like_this[0]);
+            pairs.push((at, new_like_this[0]));
+        }
+    }
+    pairs
+}
+
+/// The row of a file that moved takes its new place; everything else it holds stays.
+fn move_row(transaction: &rusqlite::Transaction, id: i64, file: &Seen) -> Result<()> {
+    transaction.execute(
+        "UPDATE files SET path = ?, root = ? WHERE id = ?",
+        params![file.path.to_string_lossy(), file.root.to_string_lossy(), id],
+    )?;
+    // The keyword index knows a file by its name and the two folders above it.
+    transaction.execute(
+        "UPDATE fts SET name = ?, original = ? WHERE rowid IN (SELECT id FROM segments WHERE file = ? AND kind = 'name')",
+        params![text::fold(&search_name(&file.path)), search_name(&file.path), id],
+    )?;
+    Ok(())
+}
+
+fn table_exists(db: &Connection, name: &str) -> bool {
+    db.query_row("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?", [name], |_| Ok(())).is_ok()
 }
 
 fn delete_segments(db: &Connection, file: i64) -> rusqlite::Result<()> {
