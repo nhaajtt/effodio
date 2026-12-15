@@ -1,6 +1,12 @@
 # Changes
 
-## Unreleased
+## 0.6.0
+
+In short: an AI assistant can be let in to some of your files, with its own key, folders and end date, and private data is
+stopped on its way out; every document and picture is read in a sealed process of its own; what Effodio keeps is encrypted; answers
+are exact sentences from your files instead of a chat model's; a new page shows private data you left lying open; of near
+copies it can tell which one holds real detail. An index made by 0.5 is taken over and locked at the first start.
+
 
 **Hostile or broken files**
 - PDF text, Word and other documents, and pictures are now read by a reader process of their own, with a memory limit, a time limit,
@@ -143,8 +149,9 @@
   accounts (IBAN checksum and length), US social security numbers and Vietnamese ID numbers (with a word that says what
   they are), keys and tokens by the shapes services issue, private key files, seed phrases (word list and checksum) and
   passwords in notes. It says what a place looks like and where (file, line), never that it is certain.
-- The value is never written to the index, a log, a file name or a picture. It is read again from the file only when you
-  press Show, and hidden again after 30 seconds or when you leave the page or the window.
+- The finding holds the place, not the value, and the value is never written to a log, a file name or a picture. It is read
+  again from the file only when you press Show, and hidden again after 30 seconds or when you leave the page or the window.
+  The words of the file stay in the search index, as those of every file do, encrypted on the disk.
 - Nothing is changed by itself. Show in folder, Not a problem, and Move to Recycle Bin (asks first, moves exactly one
   file, and refuses when the file changed or moved since it was found).
 - Measured on a generated corpus with hard negatives (order numbers, ISBN, phone lists, hashes, sample keys from

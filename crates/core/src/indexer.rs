@@ -318,7 +318,6 @@ impl<'a, E: Embed> Indexer<'a, E> {
             Err(error) if crate::readers::sandbox::is_no_reader(&error) => {
                 self.store.put_off(file.id)?;
                 if summary.no_reader.is_none() {
-                    // What Windows said, without a sentence around it: the window says the rest in the person's language.
                     let reason = crate::readers::sandbox::why_no_reader(&error).unwrap_or_else(|| format!("{error:#}"));
                     summary.no_reader = Some(reason.clone());
                     on_event(Event::NoReader { reason });

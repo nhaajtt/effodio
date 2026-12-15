@@ -111,8 +111,6 @@ export interface WallLook {
   rows?: number;
 }
 
-/** The line above the weaker results. A list of choices may hold only choices, so to a screen reader it isn't a child of the
- *  list: each result under it says it. */
 export function splitLabel(text: string, below: Tile[]): HTMLElement {
   const label = h("h3.split", { role: "presentation", id: "split-label" }, text);
   for (const tile of below) tile.element.setAttribute("aria-describedby", "split-label");

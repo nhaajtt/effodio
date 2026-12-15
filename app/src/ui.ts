@@ -205,7 +205,6 @@ export function toast(message: string, stay = 1600): void {
   setTimeout(() => element.remove(), stay + 400);
 }
 
-/** Does it now if the person has the window before them, or as soon as they do: Effodio may start hidden with Windows. */
 export function whenSeen(action: () => void): void {
   if (document.hasFocus()) action();
   else window.addEventListener("focus", action, { once: true });

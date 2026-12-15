@@ -70,8 +70,6 @@ fn default_port() -> u16 {
     47_600
 }
 
-/// What the window has to say when the settings are the ones from before the last change (`restored_notice`): just that,
-/// or also that the local door was closed for it.
 pub const RESTORED: &str = "restored";
 pub const RESTORED_DOOR_OFF: &str = "restored, door off";
 
