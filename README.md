@@ -107,13 +107,17 @@ The interface is in English and Vietnamese.
 irm https://effodio.nhaajt.com/install.ps1 | iex
 ```
 
-Paste it into PowerShell (5.1 or 7). That one command downloads the installer and every model and tool Effodio can use (about 3.8 GB, less if FFmpeg is
-already installed), installs it for the current user and opens it ready, with an icon on the desktop and the command `effodio` in new
+Paste it into PowerShell (5.1 or 7). That one command downloads the installer and every model and tool Effodio can use (about 1.5 GB: 1,515,789,203 bytes of
+models and tools, with the 14.5 MB installer; less if FFmpeg is already installed), installs it for the current user and opens it ready, with an icon on the desktop and the command `effodio` in new
 terminals. For each file it shows what it is, who made it
 and under what licence, where it comes from, and a bar with the size, speed and time left; each is checked against the
 SHA-256 written into the script before it's used. A download that's cut off goes on where it stopped next time, and
 files already here aren't downloaded again. A file that is already there is checked once, and again whenever its size
 or time of change differs from the last time. Run it again to update.
+
+On disk it takes at most about 1.9 GB: the 1.52 GB of files, FFmpeg's three programs unpacked from their zip (329 MB), the
+speech program unpacked (23 MB) and the app (about 70 MB). The sizes are those of the files in the install list
+(`effodio-helper files`) and of the zips' contents.
 
 **Where the files come from.** Effodio's own copy at `effodio.nhaajt.com/models/` when it has the file, else the place its makers
 publish it (Hugging Face, GitHub). The app checks the size and SHA-256 of every file whatever its source, so neither has
