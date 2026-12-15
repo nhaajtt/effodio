@@ -88,8 +88,10 @@ pub fn parse_date(value: &str, now: f64, end: bool) -> Option<f64> {
     let parts: Vec<i64> = value.split(['-', '/', '.']).map(|part| part.parse().ok()).collect::<Option<_>>()?;
     let (year, month, day) = match parts[..] {
         [year] if (1970..=2200).contains(&year) => (year, None, None),
-        [year, month] if (1..=12).contains(&month) => (year, Some(month), None),
-        [year, month, day] if (1..=12).contains(&month) && (1..=31).contains(&day) => (year, Some(month), Some(day)),
+        [year, month] if (0..=9999).contains(&year) && (1..=12).contains(&month) => (year, Some(month), None),
+        [year, month, day] if (0..=9999).contains(&year) && (1..=12).contains(&month) && (1..=31).contains(&day) => {
+            (year, Some(month), Some(day))
+        }
         _ => return None,
     };
     let start = days_from_civil(year, month.unwrap_or(1), day.unwrap_or(1));
@@ -241,6 +243,19 @@ pub fn parse(input: &str, now: f64) -> Query {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_year_no_calendar_has_is_not_a_date() {
+        let now = 2_000_000_000.0;
+        for text in ["66663333333333332/2", "9223372036854775807-12", "-9223372036854775808/1/1", "10000-01-01"] {
+            for end in [false, true] {
+                assert_eq!(parse_date(text, now, end), None, "{text}");
+            }
+            parse(&format!("boats after:{text} before:{text}"), now);
+        }
+        assert!(parse_date("9999-12", now, true).is_some());
+        assert!(parse_date("2026-10-05", now, false).is_some());
+    }
 
     /// What is left as words is words: reading them again changes nothing. A word that starts with a dash and a letter
     /// would be read as an exclusion the second time (found by the property test on a quote opened before "-𐦾").

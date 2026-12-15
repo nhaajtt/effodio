@@ -1,5 +1,10 @@
 # Changes
 
+## Unreleased
+
+- A date in a search with a year no calendar has (`after:66663333333333332/2`, found by the query fuzzer) is no longer read as a
+  date. In 0.6.1 and earlier it gave a filter with a meaningless date.
+
 ## 0.6.1
 
 - The old 2.5 GB answers model is now removed from the folder the install command fills (`Models\Pack`) as well. 0.6.0 left that
