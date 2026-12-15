@@ -70,6 +70,18 @@ pub fn is_plain(file: &Path) -> bool {
     std::fs::File::open(file).and_then(|mut open| open.read_exact(&mut head)).is_ok() && &head == PLAIN_HEADER
 }
 
+/// Whether `file` looks like an index locked with a key: not an SQLite file in the clear, whole pages, and a first
+/// sixteen bytes that are random (a lock's salt) rather than zeros or words. A program that holds no key can tell this
+/// much, and must not take such a file for a damaged one.
+pub fn looks_locked(file: &Path) -> bool {
+    use std::io::Read;
+    let length = std::fs::metadata(file).map(|meta| meta.len()).unwrap_or(0);
+    let mut head = [0u8; 16];
+    let readable = std::fs::File::open(file).and_then(|mut open| open.read_exact(&mut head)).is_ok();
+    let distinct = head.iter().collect::<std::collections::HashSet<_>>().len();
+    readable && &head != PLAIN_HEADER && length >= 4096 && length.is_multiple_of(4096) && distinct >= 11
+}
+
 /// Overwrites a file with zeros, flushes, and deletes it. On a solid-state disk the drive may keep the old blocks
 /// where it wrote them first, which no program can reach; the README says so.
 pub fn scrub(file: &Path) -> Result<()> {

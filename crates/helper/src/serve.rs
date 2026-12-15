@@ -335,6 +335,67 @@ impl Session {
         Ok(hits.iter().filter(|hit| hit.strong && hit.file > mark).count())
     }
 
+    /// A search for the local door that other programs reach over HTTP. It gives what the assistants' door gives and
+    /// nothing more: files in folders that were given to an assistant that is on, judged again now, that were looked at
+    /// without a finding, and only text that passes the look once more as it leaves.
+    fn door_search(&mut self, request: &Value) -> Result<Value> {
+        use effodio_core::assistants::{self, Assistant, Guard};
+        let home = config::home();
+        let guard = Guard::current();
+        let now_s = assistants::now_secs();
+        let mut folders: Vec<String> = Vec::new();
+        for assistant in assistants::load(&home).unwrap_or_default() {
+            if !assistants::usable(&assistant, now_s) {
+                continue;
+            }
+            for folder in assistant.folders {
+                let allowed = std::fs::canonicalize(&folder)
+                    .is_ok_and(|now| assistants::plain(&now) == folder && guard.refusal(&now).is_none());
+                if allowed && !folders.contains(&folder) {
+                    folders.push(folder);
+                }
+            }
+        }
+        if folders.is_empty() {
+            return Ok(json!({"hits": [], "held_back": 0, "shared": 0}));
+        }
+        let limit = request["limit"].as_u64().unwrap_or(10).clamp(1, 50) as usize;
+        let door = Assistant {
+            id: "door".into(),
+            name: "local search door".into(),
+            secret_hash: String::new(),
+            folders: folders.clone(),
+            expires: u64::MAX,
+            enabled: true,
+            created: now_s,
+            per_minute: 0,
+        };
+        let mut inner = json!({"op": "search", "q": request["q"], "limit": 60, "scope_folders": folders});
+        if request["words_only"].as_bool() == Some(true) {
+            inner["words_only"] = json!(true);
+        }
+        let found = self.handle(&inner)?;
+        let ocr = Config::load().ocr;
+        let (mut kept, mut held) = (Vec::new(), 0usize);
+        for hit in found["hits"].as_array().cloned().unwrap_or_default() {
+            if kept.len() >= limit {
+                break;
+            }
+            let Some(path) = hit["path"].as_str() else { continue };
+            let Ok(real) = assistants::judge_with(path, &door, false, &guard) else { continue };
+            if crate::gate::clear(&self.searcher.store.db, &real, ocr).is_none() {
+                continue;
+            }
+            // The last gate: everything of the hit that leaves is looked at once more.
+            if effodio_core::exposed::would_leak(&hit.to_string()) {
+                held += 1;
+                continue;
+            }
+            kept.push(hit);
+        }
+        Ok(json!({"hits": kept, "held_back": held, "shared": folders.len()}))
+    }
+
     pub fn handle(&mut self, request: &Value) -> Result<Value> {
         self.release_idle();
         let op = request["op"].as_str().unwrap_or_default();
@@ -372,6 +433,8 @@ impl Session {
                 result["ms"] = json!(started.elapsed().as_secs_f64() * 1000.0);
                 Ok(result)
             }
+            // The local search door (HTTP): what the assistants' door would give, in the folders given to assistants.
+            "door_search" => self.door_search(request),
             // More like a result: its own vector is the query.
             "similar" => {
                 self.refresh()?;

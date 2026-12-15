@@ -22,18 +22,23 @@ const MAX_ENTRY_BYTES: u64 = 200 << 20;
 /// All the parts of one file together, unpacked: a small file that unpacks to gigabytes is a trap, not a document.
 const MAX_ARCHIVE_BYTES: u64 = 512 << 20;
 
+/// The parts of a document. The file is read by the reader process when there is one (see `sandbox`).
 pub fn read(path: &Path) -> Result<Vec<Part>> {
-    let extension = crate::kinds::extension(path);
-    let parts = match extension.as_str() {
-        "docx" => vec![Part { label: None, text: docx(path)? }],
-        "xlsx" => xlsx(path)?,
-        "pptx" => pptx(path)?,
-        "odt" => vec![Part { label: None, text: open_document(path)? }],
-        "ods" | "odp" => vec![Part { label: None, text: open_document(path)? }],
-        "epub" => vec![Part { label: None, text: epub(path)? }],
-        "rtf" => vec![Part { label: None, text: rtf(&plain(path)?) }],
-        "html" | "htm" => vec![Part { label: None, text: html(&plain(path)?) }],
-        _ => vec![Part { label: None, text: plain(path)? }],
+    super::sandbox::office_parts(path)
+}
+
+/// The same from the bytes of the file, in this process: this is what the reader process runs.
+pub fn read_bytes(extension: &str, bytes: Vec<u8>) -> Result<Vec<Part>> {
+    let parts = match extension {
+        "docx" => vec![Part { label: None, text: docx(bytes)? }],
+        "xlsx" => xlsx(bytes)?,
+        "pptx" => pptx(bytes)?,
+        "odt" => vec![Part { label: None, text: open_document(bytes)? }],
+        "ods" | "odp" => vec![Part { label: None, text: open_document(bytes)? }],
+        "epub" => vec![Part { label: None, text: epub(bytes)? }],
+        "rtf" => vec![Part { label: None, text: rtf(&decode(&bytes)) }],
+        "html" | "htm" => vec![Part { label: None, text: html(&decode(&bytes)) }],
+        _ => vec![Part { label: None, text: decode(&bytes) }],
     };
     Ok(parts
         .into_iter()
@@ -89,12 +94,12 @@ pub fn decode(bytes: &[u8]) -> String {
 
 /// An Office, OpenDocument or e-book file opened, with how much more of it may still be unpacked.
 struct Archive {
-    zip: zip::ZipArchive<std::fs::File>,
+    zip: zip::ZipArchive<std::io::Cursor<Vec<u8>>>,
     left: u64,
 }
 
 impl std::ops::Deref for Archive {
-    type Target = zip::ZipArchive<std::fs::File>;
+    type Target = zip::ZipArchive<std::io::Cursor<Vec<u8>>>;
 
     fn deref(&self) -> &Self::Target {
         &self.zip
@@ -116,8 +121,8 @@ fn entry(archive: &mut Archive, name: &str) -> Result<String> {
     Ok(String::from_utf8_lossy(&bytes).into_owned())
 }
 
-fn open(path: &Path) -> Result<Archive> {
-    Ok(Archive { zip: zip::ZipArchive::new(std::fs::File::open(path)?)?, left: MAX_ARCHIVE_BYTES })
+fn open(bytes: Vec<u8>) -> Result<Archive> {
+    Ok(Archive { zip: zip::ZipArchive::new(std::io::Cursor::new(bytes))?, left: MAX_ARCHIVE_BYTES })
 }
 
 fn local(name: &str) -> &str {
@@ -172,8 +177,8 @@ fn xml_text(xml: &str, text_tags: &[&str], break_tags: &[&str], tab_tags: &[&str
     out
 }
 
-fn docx(path: &Path) -> Result<String> {
-    let mut archive = open(path)?;
+fn docx(bytes: Vec<u8>) -> Result<String> {
+    let mut archive = open(bytes)?;
     let mut text = xml_text(&entry(&mut archive, "word/document.xml")?, &["t"], &["p", "br", "tr"], &["tab"]);
     for extra in ["word/footnotes.xml", "word/endnotes.xml", "word/comments.xml"] {
         if let Ok(xml) = entry(&mut archive, extra) {
@@ -188,7 +193,7 @@ fn docx(path: &Path) -> Result<String> {
 }
 
 /// Numbered entries of an archive folder ("ppt/slides/slide12.xml"), in number order.
-fn numbered(archive: &zip::ZipArchive<std::fs::File>, prefix: &str) -> Vec<(u32, String)> {
+fn numbered(archive: &zip::ZipArchive<std::io::Cursor<Vec<u8>>>, prefix: &str) -> Vec<(u32, String)> {
     let mut names: Vec<(u32, String)> = archive
         .file_names()
         .filter_map(|name| name.ok())
@@ -202,8 +207,8 @@ fn numbered(archive: &zip::ZipArchive<std::fs::File>, prefix: &str) -> Vec<(u32,
     names
 }
 
-fn pptx(path: &Path) -> Result<Vec<Part>> {
-    let mut archive = open(path)?;
+fn pptx(bytes: Vec<u8>) -> Result<Vec<Part>> {
+    let mut archive = open(bytes)?;
     let slides = numbered(&archive, "ppt/slides/slide");
     let mut parts = Vec::new();
     for (number, name) in slides {
@@ -223,8 +228,8 @@ fn pptx(path: &Path) -> Result<Vec<Part>> {
     Ok(parts)
 }
 
-fn xlsx(path: &Path) -> Result<Vec<Part>> {
-    let mut archive = open(path)?;
+fn xlsx(bytes: Vec<u8>) -> Result<Vec<Part>> {
+    let mut archive = open(bytes)?;
     // Shared strings: one <si> per string, its text in one or more <t>.
     let mut shared = Vec::new();
     if let Ok(xml) = entry(&mut archive, "xl/sharedStrings.xml") {
@@ -340,14 +345,14 @@ fn xlsx(path: &Path) -> Result<Vec<Part>> {
     Ok(parts)
 }
 
-fn open_document(path: &Path) -> Result<String> {
-    let mut archive = open(path)?;
+fn open_document(bytes: Vec<u8>) -> Result<String> {
+    let mut archive = open(bytes)?;
     let xml = entry(&mut archive, "content.xml")?;
     Ok(xml_text(&xml, &["p", "h", "span", "a"], &["p", "h", "table-row", "line-break"], &["tab", "table-cell"]))
 }
 
-fn epub(path: &Path) -> Result<String> {
-    let mut archive = open(path)?;
+fn epub(bytes: Vec<u8>) -> Result<String> {
+    let mut archive = open(bytes)?;
     let mut names: Vec<String> = archive
         .file_names()
         .filter_map(|name| name.ok())
@@ -718,7 +723,7 @@ mod tests {
         let entries: Vec<(&str, &str)> = names.iter().map(|name| (name.as_str(), big.as_str())).collect();
         archive(&path, &entries);
         assert!(std::fs::metadata(&path).unwrap().len() < 10 << 20);
-        let mut opened = open(&path).unwrap();
+        let mut opened = open(std::fs::read(&path).unwrap()).unwrap();
         let mut read = 0u64;
         for name in &names {
             read += entry(&mut opened, name).map_or(0, |text| text.len() as u64);

@@ -102,7 +102,7 @@ fn handle(app: &AppHandle, stream: &mut TcpStream, settings: &config::Door) {
                 return respond(stream, "400 Bad Request", &json!({"error": "say what to look for: /search?q=…"}));
             };
             let limit = parameter("limit").and_then(|l| l.parse::<u64>().ok()).unwrap_or(10).clamp(1, 50);
-            match shared.serve.ask(json!({"op": "search", "q": words, "limit": limit}), Duration::from_secs(60)) {
+            match shared.serve.ask(effodio_core::request::door_search(&words, limit), Duration::from_secs(60)) {
                 Ok(result) => respond(stream, "200 OK", &result),
                 Err(error) => respond(stream, "500 Internal Server Error", &json!({"error": error.to_string()})),
             }

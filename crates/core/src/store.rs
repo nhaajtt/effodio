@@ -23,6 +23,24 @@ pub fn from_half(bytes: &[u8]) -> Vec<f32> {
     bytes.as_chunks::<2>().0.iter().map(|pair| half::f16::from_le_bytes([pair[0], pair[1]]).to_f32()).collect()
 }
 
+/// What keyword search knows a file by: its name and the two folders above it.
+pub fn search_name(path: &Path) -> String {
+    let mut parts: Vec<String> = path
+        .ancestors()
+        .skip(1)
+        .take(2)
+        .filter_map(|p| p.file_name())
+        .map(|n| n.to_string_lossy().into_owned())
+        .collect();
+    parts.reverse();
+    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    // "IMG_2214.jpg" also as "IMG 2214 jpg", so that parts of a name match.
+    let spaced = name.replace(['_', '-', '.'], " ");
+    parts.push(name);
+    parts.push(spaced);
+    parts.join(" ")
+}
+
 /// A file as the crawler saw it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Seen {
@@ -158,6 +176,7 @@ impl Store {
         db.pragma_update(None, "foreign_keys", "ON")?;
         db.execute_batch(SCHEMA)?;
         db.execute_batch(crate::exposed::SCHEMA)?;
+        crate::exposed::migrate(&db)?;
         db.execute_batch(crate::assistants::SCHEMA)?;
         Ok(Store { db, file: file.to_path_buf() })
     }
@@ -246,15 +265,14 @@ impl Store {
                 "UPDATE files SET size = ?, mtime = ?, kind = ?, root = ?, state = 'pending', progress = 0,
                  error = NULL, hash = NULL WHERE id = ?",
             )?;
+            // Files at a path the index has not seen: new, or an old one that was moved.
+            let mut fresh: Vec<&Seen> = Vec::new();
             for file in seen {
                 let path = file.path.to_string_lossy().into_owned();
-                let root = file.root.to_string_lossy().into_owned();
                 match known.remove(&path) {
-                    None => {
-                        insert.execute(params![path, root, file.kind.as_str(), file.size as i64, file.modified])?;
-                        added += 1;
-                    }
+                    None => fresh.push(file),
                     Some((id, size, mtime, _)) => {
+                        let root = file.root.to_string_lossy().into_owned();
                         if size != file.size as i64 || (mtime - file.modified).abs() > 1.0 {
                             delete_segments(&transaction, id)?;
                             update.execute(params![file.size as i64, file.modified, file.kind.as_str(), root, id])?;
@@ -266,13 +284,74 @@ impl Store {
             // What's left wasn't seen: gone, or its folder isn't searched any more. A root that couldn't be crawled
             // this time (an unplugged drive, a share that's offline, a folder that can't be listed) keeps its files.
             let crawled: Vec<String> = roots.iter().map(|r| r.to_string_lossy().into_owned()).collect();
-            for (_, (id, _, _, root)) in known {
+            let mut gone: Vec<(i64, String, i64, f64)> = Vec::new();
+            for (path, (id, size, mtime, root)) in known {
                 let folder_still_chosen = crawled.contains(&root);
                 let root_exists = std::fs::read_dir(&root).is_ok();
                 if folder_still_chosen && !root_exists {
                     continue;
                 }
-                delete_segments(&transaction, id)?;
+                gone.push((id, path, size, mtime));
+            }
+            // A file that is gone and a new one of the same size, time and kind, one to one with nothing else
+            // like it, are the same file moved: the row keeps everything it holds (faces named by hand, words
+            // read, vectors) and only its place changes. In any doubt the old row goes and the new one is read.
+            let mut kinds_of: std::collections::HashMap<i64, String> = std::collections::HashMap::new();
+            for (id, ..) in &gone {
+                let kind: String =
+                    transaction.query_row("SELECT kind FROM files WHERE id = ?", [id], |row| row.get(0))?;
+                kinds_of.insert(*id, kind);
+            }
+            let same = |size: i64, mtime: f64, kind: &str, other: (u64, f64, &str)| {
+                size as u64 == other.0 && mtime.to_bits() == other.1.to_bits() && kind == other.2
+            };
+            let mut moved_ids: std::collections::HashSet<i64> = std::collections::HashSet::new();
+            let mut taken: std::collections::HashSet<usize> = std::collections::HashSet::new();
+            for (id, _, size, mtime) in &gone {
+                let kind = kinds_of[id].as_str();
+                let old_like_this = gone
+                    .iter()
+                    .filter(|g| same(g.2, g.3, kind, (*size as u64, *mtime, kinds_of[&g.0].as_str())))
+                    .count();
+                let new_like_this: Vec<usize> = fresh
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, f)| same(*size, *mtime, kind, (f.size, f.modified, f.kind.as_str())))
+                    .map(|(at, _)| at)
+                    .collect();
+                if old_like_this == 1 && new_like_this.len() == 1 && !taken.contains(&new_like_this[0]) {
+                    let file = fresh[new_like_this[0]];
+                    transaction.execute(
+                        "UPDATE files SET path = ?, root = ? WHERE id = ?",
+                        params![file.path.to_string_lossy(), file.root.to_string_lossy(), id],
+                    )?;
+                    // The keyword index knows a file by its name and the two folders above it.
+                    transaction.execute(
+                        "UPDATE fts SET name = ?, original = ? WHERE rowid IN (SELECT id FROM segments WHERE file = ? AND kind = 'name')",
+                        params![text::fold(&search_name(&file.path)), search_name(&file.path), id],
+                    )?;
+                    taken.insert(new_like_this[0]);
+                    moved_ids.insert(*id);
+                }
+            }
+            for (at, file) in fresh.iter().enumerate() {
+                if taken.contains(&at) {
+                    continue;
+                }
+                insert.execute(params![
+                    file.path.to_string_lossy(),
+                    file.root.to_string_lossy(),
+                    file.kind.as_str(),
+                    file.size as i64,
+                    file.modified
+                ])?;
+                added += 1;
+            }
+            for (id, ..) in &gone {
+                if moved_ids.contains(id) {
+                    continue;
+                }
+                delete_segments(&transaction, *id)?;
                 transaction.execute("DELETE FROM files WHERE id = ?", [id])?;
                 removed += 1;
             }
@@ -439,7 +518,11 @@ impl Store {
 
     /// Failed files get another go (after an update that may read them).
     pub fn retry_failed(&self) -> Result<usize> {
-        Ok(self.db.execute("UPDATE files SET state = 'pending', error = NULL WHERE state = 'failed'", [])?)
+        // A file the safe reader had to be ended for is not tried again until it changes.
+        Ok(self.db.execute(
+            "UPDATE files SET state = 'pending', error = NULL WHERE state = 'failed' AND coalesce(error, '') NOT LIKE ?",
+            [format!("{}%", crate::readers::sandbox::UNREADABLE_START)],
+        )?)
     }
 
     pub fn counts(&self) -> Result<Counts> {

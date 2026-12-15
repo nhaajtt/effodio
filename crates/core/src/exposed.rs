@@ -933,18 +933,37 @@ fn passwords(text: &str, lines: &Lines, found: &mut Vec<Found>) {
 // ------------------------------------------------------------------------------------------------ reading
 
 /// The pieces of text a file is made of, in a fixed order: the parts of a document, the pages of a PDF, the words read
-/// out of a picture. The same function is used to look for findings and to read one again, so a place found stands for
-/// the same text.
-pub fn pieces(path: &std::path::Path, kind: crate::kinds::FileKind, ocr: Option<&str>) -> Vec<String> {
+/// out of a picture, the words said in a recording. The same function is used to look for findings and to read one
+/// again, so a place found stands for the same text.
+///
+/// `ocr` is what was read out of the picture: `Some("")` is "looked, nothing written there", `None` is "not read".
+/// A file whose text could not be had gives the reason as an error: not looked at is not the same as clean.
+pub fn try_pieces(
+    path: &std::path::Path, kind: crate::kinds::FileKind, ocr: Option<&str>,
+) -> std::result::Result<Vec<String>, String> {
     use crate::kinds::FileKind;
     match kind {
         FileKind::Doc => crate::readers::office::read(path)
             .map(|parts| parts.into_iter().map(|p| p.text).collect())
-            .unwrap_or_default(),
-        FileKind::Pdf => crate::readers::pdf::page_texts(path).unwrap_or_default(),
-        FileKind::Image | FileKind::Screenshot => ocr.map(str::to_string).into_iter().collect(),
-        FileKind::Audio | FileKind::Video => Vec::new(),
+            .map_err(|error| format!("the file could not be read ({error:#})")),
+        FileKind::Pdf => {
+            crate::readers::pdf::page_texts(path).map_err(|error| format!("the file could not be read ({error:#})"))
+        }
+        FileKind::Image | FileKind::Screenshot => match ocr {
+            Some(words) => Ok(Some(words.to_string()).filter(|w| !w.is_empty()).into_iter().collect()),
+            None => Err(WORDS_NOT_READ.to_string()),
+        },
+        FileKind::Audio | FileKind::Video => Err(SPEECH_NOT_WRITTEN.to_string()),
     }
+}
+
+pub const WORDS_NOT_READ: &str = "the words in the picture were not read";
+pub const SPEECH_NOT_WRITTEN: &str = "what is said in it is not written down";
+
+/// As `try_pieces`, with nothing for a file that could not be read. Only for tests: a caller that has to tell "no text"
+/// from "not read" uses `try_pieces`.
+pub fn pieces(path: &std::path::Path, kind: crate::kinds::FileKind, ocr: Option<&str>) -> Vec<String> {
+    try_pieces(path, kind, ocr).unwrap_or_default()
 }
 
 /// A finding with the piece it was found in.
@@ -1001,7 +1020,9 @@ CREATE TABLE IF NOT EXISTS exposed(
 );
 CREATE INDEX IF NOT EXISTS exposed_file ON exposed(file);
 CREATE TABLE IF NOT EXISTS exposed_seen(
-    file INTEGER PRIMARY KEY REFERENCES files(id) ON DELETE CASCADE, size INTEGER NOT NULL, mtime REAL NOT NULL
+    file INTEGER PRIMARY KEY REFERENCES files(id) ON DELETE CASCADE, size INTEGER NOT NULL, mtime REAL NOT NULL,
+    -- why the file could not be looked at; NULL when it was
+    unknown TEXT
 );
 CREATE TABLE IF NOT EXISTS exposed_ok(
     path TEXT NOT NULL, kind TEXT NOT NULL, piece INTEGER NOT NULL, start INTEGER NOT NULL, len INTEGER NOT NULL,
@@ -1024,12 +1045,24 @@ pub struct Row {
     pub ignored: bool,
 }
 
+/// Brings an index from before up to date: the reason a file was not looked at has a column of its own.
+pub fn migrate(db: &Connection) -> Result<()> {
+    let has: i64 =
+        db.query_row("SELECT COUNT(*) FROM pragma_table_info('exposed_seen') WHERE name = 'unknown'", [], |r| {
+            r.get(0)
+        })?;
+    if has == 0 {
+        db.execute_batch("ALTER TABLE exposed_seen ADD COLUMN unknown TEXT;")?;
+    }
+    Ok(())
+}
+
 /// Replaces what is known about one file. A finding the person marked "not a problem" stays marked while the file is the
 /// same (size and time); a file that changed is looked at again.
 pub fn set(db: &Connection, file: i64, path: &str, size: u64, mtime: f64, places: &[Place]) -> Result<()> {
     db.execute("DELETE FROM exposed WHERE file = ?", [file])?;
     db.execute(
-        "INSERT OR REPLACE INTO exposed_seen(file, size, mtime) VALUES(?, ?, ?)",
+        "INSERT OR REPLACE INTO exposed_seen(file, size, mtime, unknown) VALUES(?, ?, ?, NULL)",
         params![file, size as i64, mtime],
     )?;
     let mut insert = db.prepare(
@@ -1062,20 +1095,66 @@ pub fn set(db: &Connection, file: i64, path: &str, size: u64, mtime: f64, places
     Ok(())
 }
 
-/// Whether the file, as it is now (size and time), was looked at and holds no finding: `Some(true)`; looked at and holds
-/// one (marked "not a problem" or not): `Some(false)`; not looked at in this state: `None`.
-pub fn seen_clean(db: &Connection, file: i64, size: u64, mtime: f64) -> Option<bool> {
-    let seen: Option<i64> = db
+/// The file could not be looked at (`why`). What was known about the very same file (size and time) stays as it is: a
+/// file another program holds open, or that cannot be read for a moment, loses no finding by being looked at again. A
+/// file that changed since, or was never looked at, becomes "not known": no door opens for it.
+pub fn set_unknown(db: &Connection, file: i64, size: u64, mtime: f64, why: &str) -> Result<()> {
+    let same: Option<i64> = db
         .query_row(
             "SELECT 1 FROM exposed_seen WHERE file = ? AND size = ? AND abs(mtime - ?) < 1.0",
             params![file, size as i64, mtime],
             |r| r.get(0),
         )
+        .optional()?;
+    if same.is_some() {
+        return Ok(());
+    }
+    db.execute("DELETE FROM exposed WHERE file = ?", [file])?;
+    db.execute(
+        "INSERT OR REPLACE INTO exposed_seen(file, size, mtime, unknown) VALUES(?, ?, ?, ?)",
+        params![file, size as i64, mtime, why],
+    )?;
+    Ok(())
+}
+
+/// What the file is known to be in the state it is in now.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Looked {
+    /// Looked at, nothing found.
+    Clean,
+    /// Looked at, and something found.
+    Found,
+    /// Not looked at (or it could not be), with the reason.
+    Unknown(String),
+}
+
+/// What is known of the file as it is now (size and time): `None` when it was not looked at in this state at all.
+pub fn looked(db: &Connection, file: i64, size: u64, mtime: f64) -> Option<Looked> {
+    let seen: Option<Option<String>> = db
+        .query_row(
+            "SELECT unknown FROM exposed_seen WHERE file = ? AND size = ? AND abs(mtime - ?) < 1.0",
+            params![file, size as i64, mtime],
+            |r| r.get(0),
+        )
         .optional()
         .ok()?;
-    seen?;
+    if let Some(why) = seen? {
+        return Some(Looked::Unknown(why));
+    }
     let any: i64 = db.query_row("SELECT COUNT(*) FROM exposed WHERE file = ?", [file], |r| r.get(0)).ok()?;
-    Some(any == 0)
+    Some(if any == 0 { Looked::Clean } else { Looked::Found })
+}
+
+/// Whether the file, as it is now (size and time), was looked at and holds no finding: `Some(true)`; looked at and holds
+/// one, or could not be looked at: `Some(false)`; not looked at in this state: `None`. Only `Some(true)` opens a door.
+pub fn seen_clean(db: &Connection, file: i64, size: u64, mtime: f64) -> Option<bool> {
+    looked(db, file, size, mtime).map(|looked| looked == Looked::Clean)
+}
+
+/// The last gate: whether `text`, which is about to leave for a program that is not Effodio's window, holds something
+/// that looks like private data, whatever is recorded about the file it comes from.
+pub fn would_leak(text: &str) -> bool {
+    !scan(text).is_empty()
 }
 
 pub fn list(db: &Connection, with_ignored: bool) -> Result<Vec<Row>> {
@@ -1147,30 +1226,56 @@ pub fn clear(db: &Connection) -> Result<()> {
     Ok(())
 }
 
-/// Text of a picture, read again: Windows' reader.
-fn picture_words(path: &Path) -> Option<String> {
+/// Text of a picture, read again: Windows' reader. An error when it could not be read.
+fn picture_words(path: &Path) -> std::result::Result<String, String> {
     #[cfg(windows)]
     {
-        let picture = crate::readers::images::load(path).ok()?;
-        crate::readers::winrt::ocr(&picture).ok()
+        let picture =
+            crate::readers::images::load(path).map_err(|error| format!("the picture could not be read ({error:#})"))?;
+        crate::readers::winrt::ocr(&picture)
+            .map_err(|error| format!("Windows could not read the words in the picture ({error})"))
     }
     #[cfg(not(windows))]
     {
         let _ = path;
-        None
+        Err(WORDS_NOT_READ.to_string())
     }
 }
 
-/// The pieces of a file read afresh from the file itself.
-pub fn read_pieces(path: &Path, kind: crate::kinds::FileKind, ocr: bool) -> Vec<String> {
+/// What was said in a recording or a video, as the index holds it: one piece for each stretch of speech, in order.
+pub fn spoken_pieces(db: &Connection, file: i64) -> Vec<String> {
+    let Ok(mut select) = db.prepare(
+        "SELECT f.original FROM segments s JOIN fts f ON f.rowid = s.id
+         WHERE s.file = ? AND s.kind = 'sound' AND s.modality = 'none' ORDER BY s.loc, s.id",
+    ) else {
+        return Vec::new();
+    };
+    select
+        .query_map([file], |row| row.get::<_, Option<String>>(0))
+        .map(|rows| rows.flatten().flatten().collect())
+        .unwrap_or_default()
+}
+
+/// The pieces of a file read afresh from the file itself; the reason when that cannot be done.
+pub fn try_read_pieces(
+    path: &Path, kind: crate::kinds::FileKind, ocr: bool,
+) -> std::result::Result<Vec<String>, String> {
     use crate::kinds::FileKind;
     match kind {
         FileKind::Image | FileKind::Screenshot => {
-            let words = if ocr { picture_words(path) } else { None };
-            pieces(path, kind, words.as_deref())
+            if !ocr {
+                return Err(WORDS_NOT_READ.to_string());
+            }
+            let words = picture_words(path)?;
+            try_pieces(path, kind, Some(&words))
         }
-        _ => pieces(path, kind, None),
+        _ => try_pieces(path, kind, None),
     }
+}
+
+/// As `try_read_pieces`, with nothing for what could not be read (for the window's own use, never for a door).
+pub fn read_pieces(path: &Path, kind: crate::kinds::FileKind, ocr: bool) -> Vec<String> {
+    try_read_pieces(path, kind, ocr).unwrap_or_default()
 }
 
 /// What can be said about the file at `path` now compared with when its findings were made.
@@ -1202,10 +1307,10 @@ pub fn standing(path: &Path, size: u64, mtime: f64) -> Standing {
 /// The value of finding `id`, read again from its file. `None` with the reason when the file moved, changed, or the thing
 /// is no longer there. The value is returned to the caller and nowhere else.
 pub fn reveal_finding(db: &Connection, id: i64, ocr: bool) -> Result<std::result::Result<String, &'static str>> {
-    type Stored = (String, String, String, i64, i64, i64, i64, f64);
+    type Stored = (String, String, String, i64, i64, i64, i64, f64, i64);
     let row: Option<Stored> = db
         .query_row(
-            "SELECT f.path, f.kind, e.kind, e.piece, e.start, e.len, e.size, e.mtime
+            "SELECT f.path, f.kind, e.kind, e.piece, e.start, e.len, e.size, e.mtime, e.file
              FROM exposed e JOIN files f ON f.id = e.file WHERE e.id = ?",
             [id],
             |row| {
@@ -1218,18 +1323,22 @@ pub fn reveal_finding(db: &Connection, id: i64, ocr: bool) -> Result<std::result
                     row.get(5)?,
                     row.get(6)?,
                     row.get(7)?,
+                    row.get(8)?,
                 ))
             },
         )
         .optional()?;
-    let Some((path, file_kind, kind, piece, start, len, size, mtime)) = row else { return Ok(Err("gone")) };
+    let Some((path, file_kind, kind, piece, start, len, size, mtime, file)) = row else { return Ok(Err("gone")) };
     match standing(Path::new(&path), size as u64, mtime) {
         Standing::Gone => return Ok(Err("moved")),
         Standing::Changed => return Ok(Err("changed")),
         Standing::Same => {}
     }
     let file_kind = crate::kinds::FileKind::parse(&file_kind).context("unknown kind of file")?;
-    let texts = read_pieces(Path::new(&path), file_kind, ocr);
+    let texts = match file_kind {
+        crate::kinds::FileKind::Audio | crate::kinds::FileKind::Video => spoken_pieces(db, file),
+        _ => read_pieces(Path::new(&path), file_kind, ocr),
+    };
     let kind = Kind::parse(&kind).context("unknown kind of finding")?;
     let place = Place {
         piece: piece as usize,

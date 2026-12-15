@@ -8,22 +8,31 @@ use std::path::Path;
 /// Larger pictures are scaled down as they're read: the model looks at far fewer pixels anyway.
 const MAX_SIDE: u32 = 4096;
 
+/// The picture in the file, read by the reader process when there is one (see `sandbox`).
 pub fn load(path: &Path) -> Result<Picture> {
-    match load_with_crate(path) {
-        Ok(picture) => Ok(picture),
+    load_with_exif(path).map(|(picture, _)| picture)
+}
+
+/// The picture and what the camera wrote about it, from one read of the file.
+pub fn load_with_exif(path: &Path) -> Result<(Picture, serde_json::Map<String, serde_json::Value>)> {
+    match super::sandbox::picture_with_exif(path) {
+        Ok(both) => Ok(both),
+        // The reader had to be ended for this file: no other decoder in this process may open it.
+        Err(error) if super::sandbox::is_unreadable(&error) => Err(error),
         Err(error) => {
             // HEIC, AVIF, RAW and whatever else Windows has a codec for.
             #[cfg(windows)]
             if let Ok(picture) = super::winrt::decode(path, MAX_SIDE) {
-                return Ok(picture);
+                return Ok((picture, exif(path)));
             }
             Err(error)
         }
     }
 }
 
-fn load_with_crate(path: &Path) -> Result<Picture> {
-    let mut reader = ImageReader::open(path)?.with_guessed_format()?;
+/// The picture in the bytes of a file, in this process: this is what the reader process runs.
+pub fn load_bytes(bytes: &[u8]) -> Result<Picture> {
+    let mut reader = ImageReader::new(std::io::Cursor::new(bytes)).with_guessed_format()?;
     let mut limits = image::Limits::default();
     limits.max_alloc = Some(1 << 30);
     reader.limits(limits);
@@ -128,9 +137,13 @@ pub fn jpeg(picture: &Picture, quality: u8) -> Result<Vec<u8>> {
 
 /// What the camera recorded: when the picture was taken, with what, and where.
 pub fn exif(path: &Path) -> serde_json::Map<String, serde_json::Value> {
+    super::sandbox::exif_of(path).unwrap_or_default()
+}
+
+/// The same from the bytes of the file, in this process: this is what the reader process runs.
+pub fn exif_bytes(bytes: &[u8]) -> serde_json::Map<String, serde_json::Value> {
     let mut out = serde_json::Map::new();
-    let Ok(file) = std::fs::File::open(path) else { return out };
-    let Ok(data) = exif::Reader::new().read_from_container(&mut std::io::BufReader::new(file)) else { return out };
+    let Ok(data) = exif::Reader::new().read_from_container(&mut std::io::Cursor::new(bytes)) else { return out };
     let text = |tag: exif::Tag| -> Option<String> {
         data.get_field(tag, exif::In::PRIMARY)
             .map(|field| field.display_value().to_string().trim_matches('"').trim().to_string())

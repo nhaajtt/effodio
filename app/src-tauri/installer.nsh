@@ -11,5 +11,7 @@
 !macro NSIS_HOOK_PREUNINSTALL
   nsExec::Exec '"$INSTDIR\effodio-helper.exe" path remove'
   Pop $0
+  nsExec::Exec '"$INSTDIR\effodio-helper.exe" reader-forget'
+  Pop $0
   SendMessage ${HWND_BROADCAST} ${WM_SETTINGCHANGE} 0 "STR:Environment" /TIMEOUT=5000
 !macroend

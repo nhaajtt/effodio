@@ -11,6 +11,7 @@
 mod exposed;
 mod faces;
 mod fetch;
+mod gate;
 mod keep;
 mod kits;
 mod mcp;
@@ -369,6 +370,34 @@ fn main() {
     let rest = Arguments::parse(arguments.get(1..).unwrap_or_default());
     // Whatever reads or writes the index or the settings opens the vault first. A key that can't be had is said
     // plainly and nothing is touched: the app offers to read the files again.
+    // The reader process: it is sent the bytes of one file at a time and holds no key and no index.
+    if command == "reader" {
+        if let Err(error) = effodio_core::readers::sandbox::serve() {
+            eprintln!("{error}");
+            std::process::exit(1);
+        }
+        return;
+    }
+    // `reader-forget`: for the uninstaller, takes away what starting a reader gave (see README).
+    if command == "reader-forget" {
+        let result = std::env::current_exe()
+            .map_err(anyhow::Error::from)
+            .and_then(|program| effodio_core::readers::sandbox::forget(&program));
+        if let Err(error) = result {
+            eprintln!("{error:#}");
+            std::process::exit(1);
+        }
+        return;
+    }
+    // Every file of the person that is parsed (PDF, Office, pictures) is parsed in a reader process of its own.
+    if !matches!(command, "model" | "files" | "pack" | "path" | "speed" | "speed-gpu" | "help") {
+        if let Ok(program) = std::env::current_exe() {
+            effodio_core::readers::sandbox::install(
+                effodio_core::readers::sandbox::Start { program, arguments: vec!["reader".into()] },
+                effodio_core::readers::sandbox::Limits::default(),
+            );
+        }
+    }
     if !matches!(command, "model" | "files" | "pack" | "path" | "speed" | "speed-gpu" | "help") {
         // The app that already holds the key (Windows Hello kept it) puts it on the first line of the input.
         let handed = arguments.iter().any(|argument| argument == effodio_core::vault::HANDOFF_FLAG);

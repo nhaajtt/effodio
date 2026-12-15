@@ -21,6 +21,21 @@ fn indexed_words(store: &Store, file: i64) -> Option<String> {
         .flatten()
 }
 
+/// Whether a picture was read and had no words in it (as the indexer wrote down when it read it).
+fn no_words(store: &Store, file: i64) -> bool {
+    store
+        .db
+        .query_row("SELECT info FROM files WHERE id = ?", [file], |row| row.get::<_, String>(0))
+        .ok()
+        .and_then(|info| serde_json::from_str::<Value>(&info).ok())
+        .is_some_and(|info| info["words"] == "none")
+}
+
+/// Whether the recording or video was listened to (what was said is in the index, if anything was).
+fn listened(store: &Store, file: i64) -> bool {
+    store.db.query_row("SELECT 1 FROM speech_scans WHERE file = ?", [file], |_| Ok(())).is_ok()
+}
+
 /// Looks at up to `limit` files after id `after`, from what the index already has for pictures and from the files for the
 /// rest. Returns the next place to start, or null when all were looked at.
 fn rescan(store: &Store, after: i64, limit: i64) -> Result<Value> {
@@ -42,12 +57,21 @@ fn rescan(store: &Store, after: i64, limit: i64) -> Result<Value> {
     for (id, path, kind, size, mtime) in &rows {
         last = *id;
         let kind = FileKind::parse(kind).unwrap_or(FileKind::Doc);
-        let pieces = match kind {
-            FileKind::Image | FileKind::Screenshot => indexed_words(store, *id).into_iter().collect(),
-            _ => exposed::pieces(std::path::Path::new(path), kind, None),
+        // Three outcomes: looked at (clean or with findings), or not known with the reason. A file that cannot be read
+        // now keeps what was known about it.
+        let pieces: std::result::Result<Vec<String>, String> = match kind {
+            FileKind::Image | FileKind::Screenshot => match indexed_words(store, *id) {
+                Some(words) => Ok(vec![words]),
+                None if no_words(store, *id) => Ok(Vec::new()),
+                None => Err(exposed::WORDS_NOT_READ.to_string()),
+            },
+            FileKind::Audio | FileKind::Video if listened(store, *id) => Ok(exposed::spoken_pieces(&store.db, *id)),
+            _ => exposed::try_pieces(std::path::Path::new(path), kind, None),
         };
-        let places = exposed::scan_pieces(&pieces);
-        exposed::set(&store.db, *id, path, *size as u64, *mtime, &places)?;
+        match pieces {
+            Ok(pieces) => exposed::set(&store.db, *id, path, *size as u64, *mtime, &exposed::scan_pieces(&pieces))?,
+            Err(why) => exposed::set_unknown(&store.db, *id, *size as u64, *mtime, &why)?,
+        }
     }
     let (open, files) = exposed::counts(&store.db)?;
     Ok(

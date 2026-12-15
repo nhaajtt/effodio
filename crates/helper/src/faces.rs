@@ -493,3 +493,46 @@ pub fn check(paths: &[String]) -> Result<()> {
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod review {
+    use super::*;
+    use effodio_core::kinds::FileKind;
+    use effodio_core::store::{Seen, Store};
+
+    fn seen(root: &std::path::Path, relative: &str) -> Seen {
+        Seen {
+            path: root.join(relative),
+            root: root.to_path_buf(),
+            kind: FileKind::Image,
+            size: 1234,
+            modified: 1_700_000_000.0,
+        }
+    }
+
+    /// REVIEW 7: the same photo, moved into another folder, is the same bytes at another path. The old row leaves the index
+    /// and takes the names the person gave by hand with it (`faces.file ... ON DELETE CASCADE`).
+    #[test]
+    fn a_name_given_by_hand_survives_the_photo_being_moved() {
+        let folder = tempfile::tempdir().unwrap();
+        let root = folder.path().join("Photos");
+        std::fs::create_dir_all(root.join("2020")).unwrap();
+        let mut store = Store::open_with(&folder.path().join("index.db"), None).unwrap();
+        store.reconcile(std::slice::from_ref(&root), &[seen(&root, "2020\\IMG_1.jpg")]).unwrap();
+        prepare(&store.db).unwrap();
+        let file: i64 = store.db.query_row("SELECT id FROM files", [], |row| row.get(0)).unwrap();
+        store.db.execute("INSERT INTO people(name, created) VALUES('Ana', 1)", []).unwrap();
+        store
+            .db
+            .execute(
+                "INSERT INTO faces(file, x, y, w, h, score, vec, person, fixed) VALUES(?, 0.1, 0.1, 0.2, 0.2, 0.9, x'00', 1, 1)",
+                [file],
+            )
+            .unwrap();
+        // The person tidies their photos: 2020\IMG_1.jpg becomes Family\IMG_1.jpg.
+        std::fs::create_dir_all(root.join("Family")).unwrap();
+        store.reconcile(std::slice::from_ref(&root), &[seen(&root, "Family\\IMG_1.jpg")]).unwrap();
+        let kept: i64 = store.db.query_row("SELECT COUNT(*) FROM faces WHERE fixed = 1", [], |row| row.get(0)).unwrap();
+        assert_eq!(kept, 1, "the name Ana gave by hand was thrown away with the old path");
+    }
+}

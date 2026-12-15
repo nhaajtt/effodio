@@ -126,8 +126,9 @@ struct Read {
     info: Map<String, Value>,
     /// `Some(progress)`: more is left for the later pass, from there.
     more: Option<i64>,
-    /// The text of the file in the pieces `exposed::pieces` gives: looked at for private data.
-    pieces: Vec<String>,
+    /// The text of the file in the pieces `exposed::try_pieces` gives: looked at for private data. The reason when
+    /// the text could not be had: not looked at is not clean.
+    pieces: std::result::Result<Vec<String>, String>,
 }
 
 pub struct Indexer<'a, E: Embed> {
@@ -143,23 +144,7 @@ fn file_title(path: &Path) -> String {
     path.file_stem().map(|s| s.to_string_lossy().replace(['_', '-'], " ")).unwrap_or_default()
 }
 
-/// What keyword search knows a file by: its name and the two folders above it.
-fn search_name(path: &Path) -> String {
-    let mut parts: Vec<String> = path
-        .ancestors()
-        .skip(1)
-        .take(2)
-        .filter_map(|p| p.file_name())
-        .map(|n| n.to_string_lossy().into_owned())
-        .collect();
-    parts.reverse();
-    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-    // "IMG_2214.jpg" also as "IMG 2214 jpg", so that parts of a name match.
-    let spaced = name.replace(['_', '-', '.'], " ");
-    parts.push(name);
-    parts.push(spaced);
-    parts.join(" ")
-}
+use crate::store::search_name;
 
 /// The whole file's fingerprint: 32 hex digits.
 fn full_hash(path: &Path) -> Option<String> {
@@ -301,7 +286,8 @@ impl<'a, E: Embed> Indexer<'a, E> {
                 };
                 let mut info = file.info.clone();
                 info.extend(read.info);
-                let places = (self.options.exposed && !later).then(|| crate::exposed::scan_pieces(&read.pieces));
+                let places = (self.options.exposed && !later)
+                    .then(|| read.pieces.as_ref().map(|pieces| crate::exposed::scan_pieces(pieces)));
                 self.store.save(
                     file.id,
                     &search_name(path),
@@ -312,8 +298,14 @@ impl<'a, E: Embed> Indexer<'a, E> {
                     hash.as_deref(),
                     !later,
                 )?;
-                if let Some(places) = places {
-                    crate::exposed::set(&self.store.db, file.id, &file.path, file.size, file.modified, &places)?;
+                match places {
+                    Some(Ok(places)) => {
+                        crate::exposed::set(&self.store.db, file.id, &file.path, file.size, file.modified, &places)?
+                    }
+                    Some(Err(why)) => {
+                        crate::exposed::set_unknown(&self.store.db, file.id, file.size, file.modified, why)?
+                    }
+                    None => {}
                 }
                 summary.indexed += 1;
                 on_event(Event::File {
@@ -327,6 +319,9 @@ impl<'a, E: Embed> Indexer<'a, E> {
             }
             Err(error) => {
                 let message = format!("{error:#}");
+                if self.options.exposed && !later {
+                    crate::exposed::set_unknown(&self.store.db, file.id, file.size, file.modified, &message)?;
+                }
                 if later {
                     // The first part stays searchable; the rest is given up on.
                     self.store.db.execute(
@@ -365,27 +360,35 @@ impl<'a, E: Embed> Indexer<'a, E> {
         Ok(read)
     }
 
-    fn ocr(&self, picture: &Picture) -> Option<String> {
+    /// The words Windows reads in the picture, or why they were not read.
+    fn ocr_run(&self, picture: &Picture) -> std::result::Result<String, String> {
         if !self.options.ocr {
-            return None;
+            return Err(crate::exposed::WORDS_NOT_READ.to_string());
         }
         #[cfg(windows)]
         {
-            let read = crate::readers::winrt::ocr(picture).ok()?;
-            let letters = read.chars().filter(|c| c.is_alphanumeric()).count();
-            // A stray "I" or "0" in a photo of a fence isn't text.
-            (letters >= 8 && read.split_whitespace().count() >= 2).then_some(read)
+            crate::readers::winrt::ocr(picture)
+                .map_err(|error| format!("Windows could not read the words in the picture ({error})"))
         }
         #[cfg(not(windows))]
         {
             let _ = picture;
-            None
+            Err(crate::exposed::WORDS_NOT_READ.to_string())
         }
     }
 
+    /// Whether what was read is text (a stray "I" or "0" in a photo of a fence isn't).
+    fn is_text(read: &str) -> bool {
+        let letters = read.chars().filter(|c| c.is_alphanumeric()).count();
+        letters >= 8 && read.split_whitespace().count() >= 2
+    }
+
+    fn ocr(&self, picture: &Picture) -> Option<String> {
+        self.ocr_run(picture).ok().filter(|read| Self::is_text(read))
+    }
+
     fn picture(&mut self, path: &Path, kind: FileKind) -> Result<Read> {
-        let picture = images::load(path)?;
-        let mut info = images::exif(path);
+        let (picture, mut info) = images::load_with_exif(path)?;
         info.insert("width".into(), picture.width.into());
         info.insert("height".into(), picture.height.into());
         crate::insight::look(&picture, &mut info);
@@ -393,7 +396,8 @@ impl<'a, E: Embed> Indexer<'a, E> {
         let mut whole = Segment::new(SegmentKind::Image, Modality::Image);
         whole.vector = Some(self.embed.image(&picture, budget)?);
         let mut segments = vec![whole];
-        if let Some(read) = self.ocr(&picture) {
+        let looked_at = self.ocr_run(&picture);
+        if let Some(read) = looked_at.as_ref().ok().filter(|read| Self::is_text(read)).cloned() {
             if kind == FileKind::Screenshot {
                 segments[0].excerpt = Some(text::excerpt(&read, 200));
             }
@@ -402,8 +406,11 @@ impl<'a, E: Embed> Indexer<'a, E> {
             words.text = Some(read);
             segments.push(words);
         }
-        let pieces =
-            segments.iter().find(|s| s.kind == SegmentKind::Ocr).and_then(|s| s.text.clone()).into_iter().collect();
+        // Every word Windows read is looked at, not only what was kept for searching.
+        if let Ok(read) = &looked_at {
+            info.insert("words".into(), if read.trim().is_empty() { "none" } else { "read" }.into());
+        }
+        let pieces = looked_at.map(|read| Some(read).filter(|read| !read.trim().is_empty()).into_iter().collect());
         Ok(Read { segments, info, more: None, pieces })
     }
 
@@ -433,7 +440,11 @@ impl<'a, E: Embed> Indexer<'a, E> {
     }
 
     fn pdf(&mut self, path: &Path, file: &FileRow, later: bool) -> Result<Read> {
-        let texts = pdf::page_texts(path).unwrap_or_default();
+        let texts = match pdf::page_texts(path) {
+            // The reader had to be ended for this file: it is not tried by any other means.
+            Err(error) if crate::readers::sandbox::is_unreadable(&error) => return Err(error),
+            other => other.unwrap_or_default(),
+        };
         #[cfg(windows)]
         let rendered = crate::readers::winrt::PdfFile::open(path).ok();
         #[cfg(windows)]
@@ -492,7 +503,7 @@ impl<'a, E: Embed> Indexer<'a, E> {
         let mut info = Map::new();
         info.insert("pages".into(), pages.into());
         let more = (!later && until < pages.min(self.options.max_pages)).then_some(until as i64);
-        Ok(Read { segments, info, more, pieces: texts })
+        Ok(Read { segments, info, more, pieces: Ok(texts) })
     }
 
     fn document(&mut self, path: &Path, file: &FileRow, later: bool) -> Result<Read> {
@@ -531,7 +542,7 @@ impl<'a, E: Embed> Indexer<'a, E> {
         let mut info = Map::new();
         info.insert("passages".into(), total.into());
         let more = (!later && until < total.min(self.options.max_passages)).then_some(until as i64);
-        Ok(Read { segments, info, more, pieces: parts.into_iter().map(|part| part.text).collect() })
+        Ok(Read { segments, info, more, pieces: Ok(parts.into_iter().map(|part| part.text).collect()) })
     }
 
     /// The seconds a pass covers: (from, until).
@@ -604,7 +615,12 @@ impl<'a, E: Embed> Indexer<'a, E> {
             bail!("the recording is silent");
         }
         let more = (!later && until < probe.duration.min(self.options.max_seconds)).then_some(until as i64);
-        Ok(Read { segments, info: Self::media_info(&probe), more, pieces: Vec::new() })
+        Ok(Read {
+            segments,
+            info: Self::media_info(&probe),
+            more,
+            pieces: Err(crate::exposed::SPEECH_NOT_WRITTEN.to_string()),
+        })
     }
 
     fn video(&mut self, path: &Path, file: &FileRow, later: bool) -> Result<Read> {
@@ -647,7 +663,12 @@ impl<'a, E: Embed> Indexer<'a, E> {
             return Err(anyhow!("nothing to see or hear in the video"));
         }
         let more = (!later && until < duration.min(self.options.max_seconds)).then_some(until as i64);
-        Ok(Read { segments, info: Self::media_info(&probe), more, pieces: Vec::new() })
+        Ok(Read {
+            segments,
+            info: Self::media_info(&probe),
+            more,
+            pieces: Err(crate::exposed::SPEECH_NOT_WRITTEN.to_string()),
+        })
     }
 }
 

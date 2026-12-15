@@ -431,7 +431,22 @@ fn links(path: &Path) -> Option<u32> {
 
 // ------------------------------------------------------------------------------------------ rate and log
 
-/// At most `per_minute` requests in any minute.
+/// How many requests of this assistant the log holds for the last minute. A request that was refused for coming too
+/// often is not counted, so that an assistant that keeps asking is let in again a minute after it stops. The log is kept
+/// whatever happens to the program that answers, so starting that program again does not start the count again.
+pub fn requests_in_the_last_minute(db: &Connection, assistant: &str) -> usize {
+    let now =
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.0);
+    db.query_row(
+        "SELECT COUNT(*) FROM assistant_log WHERE assistant = ? AND at > ? AND note != 'too many requests'",
+        params![assistant, now - 60.0],
+        |row| row.get::<_, i64>(0),
+    )
+    .unwrap_or(0) as usize
+}
+
+/// At most `per_minute` requests in any minute, counted in this process only (see `requests_in_the_last_minute` for the
+/// count that holds over restarts).
 pub struct Rate {
     seen: std::collections::VecDeque<std::time::Instant>,
     per_minute: usize,

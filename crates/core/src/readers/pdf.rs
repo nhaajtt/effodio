@@ -7,11 +7,16 @@ use std::path::Path;
 /// A page with fewer letters and digits than this is read as a picture.
 pub const SPARSE: usize = 200;
 
-/// The text of every page. A PDF the text reader can't follow gives an error, and its pages are read as pictures.
+/// The text of every page. A PDF the text reader can't follow gives an error, and its pages are read as pictures. The
+/// file is read by the reader process when there is one (see `sandbox`).
 pub fn page_texts(path: &Path) -> Result<Vec<String>> {
-    let path = path.to_path_buf();
+    super::sandbox::pdf_texts(path)
+}
+
+/// The same from the bytes of the file, in this process: this is what the reader process runs.
+pub fn page_texts_bytes(bytes: &[u8]) -> Result<Vec<String>> {
     // The parser panics on some malformed files; one bad PDF mustn't end the run.
-    let result = std::panic::catch_unwind(move || pdf_extract::extract_text_by_pages(&path));
+    let result = std::panic::catch_unwind(|| pdf_extract::extract_text_from_mem_by_pages(bytes));
     match result {
         Ok(Ok(pages)) => Ok(pages.into_iter().map(|page| crate::text::tidy(&page)).collect()),
         Ok(Err(error)) => Err(anyhow!("can't read the PDF's text: {error}")),

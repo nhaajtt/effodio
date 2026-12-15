@@ -1,0 +1,584 @@
+//! The reader process. Everything that parses a person's file (PDF text, Office and text files, pictures and their
+//! EXIF) runs in a child of the helper (`effodio-helper reader`), which gets the bytes of one file at a time and gives
+//! back text or pixels over a pipe, every length checked. The child can read no file of the person and cannot reach
+//! the key or the index (it is sent only bytes), cannot use the network or start another program, and is held to a
+//! memory limit and a time limit. When it dies or is ended the file is marked as one that could not be read, with the
+//! reason, and the next file goes to a new child.
+//!
+//! Where no reader is installed (small tools, tests of the parsers) the same functions read the file in this process.
+
+use super::{images, office, pdf, Picture};
+use anyhow::{anyhow, bail, Result};
+use std::io::{Read, Write};
+use std::path::Path;
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
+
+#[cfg(windows)]
+use super::confine;
+
+/// The most bytes of one file that are handed to the reader.
+pub const MAX_FILE: u64 = 512 << 20;
+/// The most a reply may hold: a picture of 4096 x 4096 is 48 MiB.
+const MAX_REPLY: u64 = 256 << 20;
+
+/// What a reader writes first, so that anything else on its output before it (a test program's own words) is skipped.
+const MAGIC: &[u8; 16] = b"\0effodio-reader\0";
+
+const OP_PDF: u8 = 1;
+const OP_OFFICE: u8 = 2;
+const OP_PICTURE: u8 = 3;
+const OP_EXIF: u8 = 4;
+
+/// How long and how much the reader may take.
+#[derive(Clone, Debug)]
+pub struct Limits {
+    /// Memory of the reader process, in bytes.
+    pub memory: usize,
+    /// Time for any file, plus `per_mib` for each MiB of it, up to `cap`.
+    pub base: Duration,
+    pub per_mib: Duration,
+    pub cap: Duration,
+}
+
+impl Default for Limits {
+    fn default() -> Limits {
+        Limits {
+            memory: 3 << 30,
+            base: Duration::from_secs(20),
+            per_mib: Duration::from_secs(2),
+            cap: Duration::from_secs(120),
+        }
+    }
+}
+
+impl Limits {
+    pub fn time_for(&self, bytes: usize) -> Duration {
+        (self.base + self.per_mib.mul_f64(bytes as f64 / (1u64 << 20) as f64)).min(self.cap)
+    }
+}
+
+/// The file could not be read by the reader: it ended it, or it ended by itself. The words are for the person.
+#[derive(Debug)]
+pub struct Unreadable(pub String);
+
+impl std::fmt::Display for Unreadable {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for Unreadable {}
+
+/// How the words for the person begin when the reader had to be ended for a file.
+pub const UNREADABLE_START: &str = "Effodio's safe reader";
+
+/// Whether `error` says that the reader had to be ended for this file (not an ordinary "can't read this file").
+pub fn is_unreadable(error: &anyhow::Error) -> bool {
+    error.downcast_ref::<Unreadable>().is_some()
+}
+
+// ------------------------------------------------------------------------------------------------ frames
+
+fn put_request(out: &mut impl Write, op: u8, extension: &str, data: &[u8]) -> std::io::Result<()> {
+    let extension = extension.as_bytes();
+    let extension = &extension[..extension.len().min(255)];
+    out.write_all(&[op, extension.len() as u8])?;
+    out.write_all(extension)?;
+    out.write_all(&(data.len() as u64).to_le_bytes())?;
+    out.write_all(data)?;
+    out.flush()
+}
+
+fn read_exact_into(input: &mut impl Read, length: u64) -> std::io::Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    let got = input.take(length).read_to_end(&mut bytes)?;
+    if got as u64 != length {
+        return Err(std::io::ErrorKind::UnexpectedEof.into());
+    }
+    Ok(bytes)
+}
+
+/// (op, extension, bytes), or `None` at the end of the input.
+fn take_request(input: &mut impl Read) -> std::io::Result<Option<(u8, String, Vec<u8>)>> {
+    let mut head = [0u8; 2];
+    match input.read_exact(&mut head) {
+        Ok(()) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::UnexpectedEof => return Ok(None),
+        Err(error) => return Err(error),
+    }
+    let extension = String::from_utf8_lossy(&read_exact_into(input, head[1] as u64)?).into_owned();
+    let mut length = [0u8; 8];
+    input.read_exact(&mut length)?;
+    let length = u64::from_le_bytes(length);
+    if length > MAX_FILE {
+        return Err(std::io::Error::other("a file larger than the reader takes"));
+    }
+    Ok(Some((head[0], extension, read_exact_into(input, length)?)))
+}
+
+fn put_reply(out: &mut impl Write, ok: bool, payload: &[u8]) -> std::io::Result<()> {
+    out.write_all(&[u8::from(!ok)])?;
+    out.write_all(&(payload.len() as u64).to_le_bytes())?;
+    out.write_all(payload)?;
+    out.flush()
+}
+
+fn take_reply(input: &mut impl Read) -> std::io::Result<(bool, Vec<u8>)> {
+    let mut head = [0u8; 9];
+    input.read_exact(&mut head)?;
+    let length = u64::from_le_bytes(head[1..9].try_into().expect("eight bytes"));
+    if length > MAX_REPLY {
+        return Err(std::io::Error::other("a reply longer than the reader may give"));
+    }
+    Ok((head[0] == 0, read_exact_into(input, length)?))
+}
+
+// ------------------------------------------------------------------------------------------------ the child
+
+fn picture_payload(picture: &Picture, exif: &serde_json::Map<String, serde_json::Value>) -> Vec<u8> {
+    let exif = serde_json::to_vec(exif).unwrap_or_default();
+    let mut out = Vec::with_capacity(12 + exif.len() + picture.rgb.len());
+    out.extend((picture.width as u32).to_le_bytes());
+    out.extend((picture.height as u32).to_le_bytes());
+    out.extend((exif.len() as u32).to_le_bytes());
+    out.extend(exif);
+    out.extend(&picture.rgb);
+    out
+}
+
+fn answer(op: u8, extension: &str, bytes: Vec<u8>) -> Result<Vec<u8>> {
+    Ok(match op {
+        OP_PDF => serde_json::to_vec(&pdf::page_texts_bytes(&bytes)?)?,
+        OP_OFFICE => {
+            let parts: Vec<(Option<String>, String)> =
+                office::read_bytes(extension, bytes)?.into_iter().map(|part| (part.label, part.text)).collect();
+            serde_json::to_vec(&parts)?
+        }
+        OP_PICTURE => {
+            let picture = images::load_bytes(&bytes)?;
+            picture_payload(&picture, &images::exif_bytes(&bytes))
+        }
+        OP_EXIF => serde_json::to_vec(&images::exif_bytes(&bytes))?,
+        _ => bail!("not a request this reader knows"),
+    })
+}
+
+/// The reader's main loop: files in on the standard input, answers out on the standard output, until the input ends.
+pub fn serve() -> std::io::Result<()> {
+    serve_hooked(&|_| None)
+}
+
+/// As `serve`, for tests of the pool: `before` sees the bytes of each file first and may hang, die or answer in place
+/// of the parsers.
+#[doc(hidden)]
+pub fn serve_hooked(before: &dyn Fn(&[u8]) -> Option<Vec<u8>>) -> std::io::Result<()> {
+    #[cfg(windows)]
+    {
+        // A crash is for the parent to see, not for a Windows dialog to show.
+        // SAFETY: only sets this process's own error mode.
+        unsafe {
+            windows_sys::Win32::System::Diagnostics::Debug::SetErrorMode(
+                windows_sys::Win32::System::Diagnostics::Debug::SEM_FAILCRITICALERRORS
+                    | windows_sys::Win32::System::Diagnostics::Debug::SEM_NOGPFAULTERRORBOX,
+            )
+        };
+    }
+    let mut input = std::io::BufReader::with_capacity(1 << 16, std::io::stdin().lock());
+    let mut output = std::io::BufWriter::with_capacity(1 << 16, std::io::stdout().lock());
+    output.write_all(MAGIC)?;
+    output.flush()?;
+    // A page tree with thousands of levels needs more stack than a thread has by default.
+    while let Some((op, extension, bytes)) = take_request(&mut input)? {
+        if let Some(payload) = before(&bytes) {
+            put_reply(&mut output, true, &payload)?;
+            continue;
+        }
+        let result = std::thread::Builder::new()
+            .stack_size(64 << 20)
+            .spawn(move || std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| answer(op, &extension, bytes))))
+            .map_err(std::io::Error::other)?
+            .join();
+        match result {
+            Ok(Ok(Ok(payload))) => put_reply(&mut output, true, &payload)?,
+            Ok(Ok(Err(error))) => put_reply(&mut output, false, format!("{error:#}").as_bytes())?,
+            _ => put_reply(&mut output, false, b"the reader gave up on this file")?,
+        }
+    }
+    Ok(())
+}
+
+// ------------------------------------------------------------------------------------------------ the pool
+
+/// How to start a reader: the program and its arguments.
+#[derive(Clone, Debug)]
+pub struct Start {
+    pub program: std::path::PathBuf,
+    pub arguments: Vec<String>,
+}
+
+type Frame = std::io::Result<(bool, Vec<u8>)>;
+
+struct Worker {
+    #[cfg(windows)]
+    child: confine::Confined,
+    #[cfg(not(windows))]
+    child: std::process::Child,
+    stdin: Box<dyn Write + Send>,
+    replies: std::sync::mpsc::Receiver<Frame>,
+}
+
+impl Worker {
+    fn pid(&self) -> Option<u32> {
+        #[cfg(windows)]
+        {
+            self.child.pid()
+        }
+        #[cfg(not(windows))]
+        {
+            Some(self.child.id())
+        }
+    }
+
+    fn kill(&self) {
+        #[cfg(windows)]
+        self.child.kill();
+    }
+}
+
+impl Drop for Worker {
+    fn drop(&mut self) {
+        self.kill();
+        #[cfg(not(windows))]
+        {
+            let _ = self.child.kill();
+            let _ = self.child.wait();
+        }
+    }
+}
+
+pub struct Pool {
+    start: Start,
+    limits: Limits,
+    idle: Mutex<Vec<Worker>>,
+    #[cfg(windows)]
+    container: Mutex<Option<std::sync::Arc<confine::Container>>>,
+    counter: std::sync::atomic::AtomicU32,
+    /// How many readers at most work at once.
+    most: usize,
+    /// Readers started so far (for the tests and the status).
+    started: std::sync::atomic::AtomicUsize,
+}
+
+static POOL: OnceLock<Pool> = OnceLock::new();
+
+/// From now on every file of the kinds above is read by a reader process started as `start`. Returns whether this
+/// installed it (the first call does; later ones change nothing).
+pub fn install(start: Start, limits: Limits) -> bool {
+    let pool = Pool::new(start, limits, 2);
+    POOL.set(pool).is_ok()
+}
+
+pub fn installed() -> bool {
+    POOL.get().is_some()
+}
+
+/// How many reader processes were started since the pool was installed.
+pub fn started() -> usize {
+    POOL.get().map_or(0, |pool| pool.started.load(std::sync::atomic::Ordering::Relaxed))
+}
+
+impl Pool {
+    pub fn new(start: Start, limits: Limits, most: usize) -> Pool {
+        Pool {
+            start,
+            limits,
+            idle: Mutex::new(Vec::new()),
+            #[cfg(windows)]
+            container: Mutex::new(None),
+            counter: std::sync::atomic::AtomicU32::new(0),
+            most: most.max(1),
+            started: std::sync::atomic::AtomicUsize::new(0),
+        }
+    }
+
+    fn spawn(&self) -> Result<Worker> {
+        use std::sync::atomic::Ordering::Relaxed;
+        let _ = self.counter.fetch_add(1, Relaxed);
+        self.started.fetch_add(1, Relaxed);
+        #[cfg(windows)]
+        let mut child = {
+            let container = {
+                let mut slot = self.container.lock().unwrap_or_else(|e| e.into_inner());
+                if slot.is_none() {
+                    *slot = Some(std::sync::Arc::new(confine::Container::new(&self.start.program)?));
+                }
+                slot.clone().expect("just made")
+            };
+            container.start(&self.start.program, &self.start.arguments, self.limits.memory)?
+        };
+        #[cfg(not(windows))]
+        let mut child = {
+            use std::process::{Command, Stdio};
+            Command::new(&self.start.program)
+                .args(&self.start.arguments)
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::null())
+                .spawn()?
+        };
+        #[cfg(windows)]
+        let (stdin, stdout): (Box<dyn Write + Send>, Box<dyn Read + Send>) =
+            (Box::new(child.stdin.take().expect("piped")), Box::new(child.stdout.take().expect("piped")));
+        #[cfg(not(windows))]
+        let (stdin, mut stdout): (Box<dyn Write + Send>, Box<dyn Read + Send>) =
+            (Box::new(child.stdin.take().expect("piped")), Box::new(child.stdout.take().expect("piped")));
+        let (send, replies) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let mut stdout = std::io::BufReader::with_capacity(1 << 16, stdout);
+            // Anything before the marker is not ours.
+            let mut seen: Vec<u8> = Vec::with_capacity(MAGIC.len());
+            let mut byte = [0u8; 1];
+            let mut skipped = 0usize;
+            while seen.as_slice() != MAGIC.as_slice() {
+                if skipped > 1 << 16 || stdout.read_exact(&mut byte).is_err() {
+                    let _ = send.send(Err(std::io::ErrorKind::UnexpectedEof.into()));
+                    return;
+                }
+                skipped += 1;
+                if seen.len() == MAGIC.len() {
+                    seen.remove(0);
+                }
+                seen.push(byte[0]);
+            }
+            let _ = send.send(Ok((true, Vec::new()))); // ready
+            loop {
+                let frame = take_reply(&mut stdout);
+                let over = frame.is_err();
+                if send.send(frame).is_err() || over {
+                    break;
+                }
+            }
+        });
+        match replies.recv_timeout(Duration::from_secs(60)) {
+            Ok(Ok(_)) => Ok(Worker { child, stdin, replies }),
+            _ => {
+                #[cfg(windows)]
+                {
+                    std::thread::sleep(Duration::from_millis(300));
+                    let code = child.exit_code();
+                    child.kill();
+                    bail!("it did not start (it ended with code {})", code.map_or("none".into(), |c| format!("{c:#x}")))
+                }
+                #[cfg(not(windows))]
+                bail!("it did not start")
+            }
+        }
+    }
+
+    fn take(&self) -> Result<Worker> {
+        if let Some(worker) = self.idle.lock().unwrap_or_else(|e| e.into_inner()).pop() {
+            return Ok(worker);
+        }
+        self.spawn()
+    }
+
+    fn give_back(&self, worker: Worker) {
+        let mut idle = self.idle.lock().unwrap_or_else(|e| e.into_inner());
+        if idle.len() < self.most {
+            idle.push(worker);
+        }
+    }
+
+    /// One try in one reader: the reply, or why the reader had to be ended.
+    fn once(&self, op: u8, extension: &str, data: &[u8]) -> std::result::Result<(bool, Vec<u8>), String> {
+        let mut worker = self.take().map_err(|error| format!("the reader could not be started ({error:#})"))?;
+        let limit = self.limits.time_for(data.len());
+        let started = Instant::now();
+        let written = put_request(&mut worker.stdin, op, extension, data);
+        let outcome = match written {
+            Err(_) => Err(Gone::Died),
+            Ok(()) => match worker.replies.recv_timeout(limit.saturating_sub(started.elapsed())) {
+                Ok(Ok(reply)) => Ok(reply),
+                Ok(Err(_)) | Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => Err(Gone::Died),
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => Err(Gone::Slow),
+            },
+        };
+        match outcome {
+            Ok(reply) => {
+                self.give_back(worker);
+                Ok(reply)
+            }
+            Err(Gone::Slow) => {
+                worker.kill();
+                Err(format!("it took longer than {} seconds to read", limit.as_secs()))
+            }
+            Err(Gone::Died) => {
+                #[cfg(windows)]
+                let code = worker.child.exit_code();
+                #[cfg(not(windows))]
+                let code: Option<u32> = None;
+                worker.kill();
+                Err(describe_death(code))
+            }
+        }
+    }
+
+    /// The reply for one file. A reader that dies or is ended gets one more try, alone, in a fresh one.
+    pub fn pdf(&self, data: &[u8]) -> Result<Vec<String>> {
+        Ok(serde_json::from_slice(&self.call(OP_PDF, "", data)?)?)
+    }
+
+    /// Any bytes at all, for the tests of the pool: the answer is whatever the reader's hook gives.
+    #[doc(hidden)]
+    pub fn raw(&self, data: &[u8]) -> Result<Vec<u8>> {
+        self.call(OP_EXIF, "", data)
+    }
+
+    /// How many readers were started by this pool.
+    pub fn started(&self) -> usize {
+        self.started.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// The process numbers of the readers that are waiting for a file (for the tests).
+    #[doc(hidden)]
+    pub fn idle_pids(&self) -> Vec<u32> {
+        self.idle.lock().unwrap_or_else(|e| e.into_inner()).iter().filter_map(|w| w.pid()).collect()
+    }
+
+    pub fn call(&self, op: u8, extension: &str, data: &[u8]) -> Result<Vec<u8>> {
+        let mut reasons = Vec::new();
+        for _ in 0..2 {
+            match self.once(op, extension, data) {
+                Ok((true, payload)) => return Ok(payload),
+                Ok((false, message)) => bail!("{}", String::from_utf8_lossy(&message)),
+                Err(reason) => reasons.push(reason),
+            }
+        }
+        Err(anyhow::Error::new(Unreadable(format!(
+            "{UNREADABLE_START} could not open this file: {}. The file is left out until it changes.",
+            reasons.last().cloned().unwrap_or_default()
+        ))))
+    }
+}
+
+enum Gone {
+    Died,
+    Slow,
+}
+
+/// What the way a reader ended says, in words.
+fn describe_death(code: Option<u32>) -> String {
+    match code {
+        Some(0xC000_00FD) => {
+            "reading it used up all the program's stack, as a damaged or booby-trapped file does".into()
+        }
+        Some(0xC000_0005) => "reading it crashed the reader".into(),
+        Some(0xC000_0409 | 0xC000_0017 | 0xC000_009A) => {
+            "reading it stopped the reader, most likely because it needed more memory than the reader may use".into()
+        }
+        Some(0xE0DE_0001) => "the reader was ended".into(),
+        Some(code) => format!("the reader stopped by itself (code {code:#x})"),
+        None => "the reader stopped by itself".into(),
+    }
+}
+
+fn read_file(path: &Path) -> Result<Vec<u8>> {
+    let mut file = std::fs::File::open(path)?;
+    let size = file.metadata()?.len();
+    if size > MAX_FILE {
+        bail!("the file is larger than {} MB, more than can be read safely", MAX_FILE >> 20);
+    }
+    let mut bytes = Vec::with_capacity(size as usize);
+    Read::by_ref(&mut file).take(MAX_FILE).read_to_end(&mut bytes)?;
+    Ok(bytes)
+}
+
+// ------------------------------------------------------------------------------------------------ what the readers call
+
+fn pool() -> Option<&'static Pool> {
+    POOL.get()
+}
+
+pub fn pdf_texts(path: &Path) -> Result<Vec<String>> {
+    let bytes = read_file(path)?;
+    match pool() {
+        Some(pool) => Ok(serde_json::from_slice(&pool.call(OP_PDF, "", &bytes)?)?),
+        None => pdf::page_texts_bytes(&bytes),
+    }
+}
+
+pub fn office_parts(path: &Path) -> Result<Vec<office::Part>> {
+    let extension = crate::kinds::extension(path);
+    let bytes = read_file(path)?;
+    // Plain text is only decoded: there is nothing in it to be hostile, and a process for each note would only slow
+    // the indexing down. Every format that is taken apart (packed, marked up) goes to the reader.
+    let plain = !matches!(
+        extension.as_str(),
+        "docx" | "xlsx" | "pptx" | "odt" | "ods" | "odp" | "epub" | "rtf" | "html" | "htm"
+    );
+    match pool().filter(|_| !plain) {
+        Some(pool) => {
+            let parts: Vec<(Option<String>, String)> =
+                serde_json::from_slice(&pool.call(OP_OFFICE, &extension, &bytes)?)?;
+            Ok(parts.into_iter().map(|(label, text)| office::Part { label, text }).collect())
+        }
+        None => office::read_bytes(&extension, bytes),
+    }
+}
+
+/// The picture and what the camera wrote about it, from one read of the file.
+pub fn picture_with_exif(path: &Path) -> Result<(Picture, serde_json::Map<String, serde_json::Value>)> {
+    let bytes = read_file(path)?;
+    match pool() {
+        Some(pool) => {
+            let payload = pool.call(OP_PICTURE, "", &bytes)?;
+            if payload.len() < 12 {
+                bail!("the reader gave a picture that is too short");
+            }
+            let word = |at: usize| u32::from_le_bytes(payload[at..at + 4].try_into().expect("four bytes")) as usize;
+            let (width, height, exif_length) = (word(0), word(4), word(8));
+            let exif_end = 12usize.checked_add(exif_length).filter(|end| *end <= payload.len());
+            let Some(exif_end) = exif_end else { bail!("the reader gave a picture that does not add up") };
+            if width == 0 || height == 0 || width > 16_384 || height > 16_384 {
+                bail!("the reader gave a picture of a size that cannot be");
+            }
+            if payload.len() - exif_end != width * height * 3 {
+                bail!("the reader gave a picture whose pixels do not fit its size");
+            }
+            let exif = serde_json::from_slice(&payload[12..exif_end]).unwrap_or_default();
+            Ok((Picture { width, height, rgb: payload[exif_end..].to_vec() }, exif))
+        }
+        None => Ok((images::load_bytes(&bytes)?, images::exif_bytes(&bytes))),
+    }
+}
+
+pub fn exif_of(path: &Path) -> Result<serde_json::Map<String, serde_json::Value>> {
+    let bytes = read_file(path)?;
+    match pool() {
+        Some(pool) => Ok(serde_json::from_slice(&pool.call(OP_EXIF, "", &bytes)?).unwrap_or_default()),
+        None => Ok(images::exif_bytes(&bytes)),
+    }
+}
+
+/// Takes away what starting a reader gave: the container's entry on the program's own files and the container itself.
+/// For the uninstaller; a reader started afterwards makes them again.
+pub fn forget(program: &Path) -> Result<()> {
+    #[cfg(windows)]
+    {
+        confine::forget(program).map_err(|error| anyhow!("{error}"))
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = program;
+        Ok(())
+    }
+}
+
+/// A reader of this test program's own: the program is run again with the arguments that make it the reader.
+pub fn start_of_this_program(arguments: &[&str]) -> Result<Start> {
+    Ok(Start {
+        program: std::env::current_exe().map_err(|error| anyhow!("{error}"))?,
+        arguments: arguments.iter().map(|a| (*a).to_string()).collect(),
+    })
+}

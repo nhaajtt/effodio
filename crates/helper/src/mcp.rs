@@ -5,7 +5,7 @@
 //! of assistants again before every request, so switching one off ends it at once.
 
 use anyhow::Result;
-use effodio_core::assistants::{self, Assistant, Denied, Guard, Rate};
+use effodio_core::assistants::{self, Assistant, Denied, Guard};
 use effodio_core::config::{self, Config};
 use effodio_core::exposed;
 use effodio_core::kinds::FileKind;
@@ -103,7 +103,6 @@ struct Door {
     config: Config,
     store: Store,
     session: Option<Session>,
-    rate: Rate,
 }
 
 impl Door {
@@ -126,35 +125,9 @@ impl Door {
         }
     }
 
-    /// A file may be given when it is in the index, inside a folder of this assistant, has no Exposed finding and was
-    /// looked at in its present state. A file not looked at yet is looked at now.
+    /// See `gate::clear`.
     fn clear(&mut self, real: &Path) -> Option<(i64, FileKind)> {
-        let path = assistants::plain(real);
-        let db = &self.store.db;
-        let row: Option<(i64, String, String, i64, f64)> = db
-            .query_row("SELECT id, path, kind, size, mtime FROM files WHERE path = ?1 COLLATE NOCASE", [&path], |r| {
-                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
-            })
-            .ok();
-        let (id, indexed_path, kind, size, mtime) = row?;
-        // The index's own path must be this very file.
-        if std::fs::canonicalize(&indexed_path).ok().as_deref() != Some(real) {
-            return None;
-        }
-        let kind = FileKind::parse(&kind)?;
-        let verdict = exposed::seen_clean(db, id, size as u64, mtime);
-        match verdict {
-            Some(true) => Some((id, kind)),
-            Some(false) => None,
-            None => {
-                if exposed::standing(real, size as u64, mtime) != exposed::Standing::Same {
-                    return None;
-                }
-                let places = exposed::scan_pieces(&exposed::read_pieces(real, kind, self.config.ocr));
-                exposed::set(db, id, &indexed_path, size as u64, mtime, &places).ok()?;
-                places.is_empty().then_some((id, kind))
-            }
-        }
+        crate::gate::clear(&self.store.db, real, self.config.ocr)
     }
 
     fn call(&mut self, name: &str, args: &Value) -> (String, bool, String, Vec<String>) {
@@ -199,6 +172,7 @@ impl Door {
         let assistant = self.assistant.clone();
         let mut out = String::from(UNTRUSTED);
         let mut count = 0;
+        let mut held = 0;
         for hit in found["hits"].as_array().cloned().unwrap_or_default() {
             if count >= limit || out.chars().count() > MAX_ANSWER_CHARS {
                 break;
@@ -212,13 +186,22 @@ impl Door {
             let name = shown.rsplit(['\\', '/']).next().unwrap_or(&shown).to_string();
             let snippet = clip(&hit["excerpt"].as_str().unwrap_or_default().replace(['«', '»'], ""), SNIPPET_CHARS);
             let place = hit["loc"].as_f64().map(|n| format!(" (place {n})")).unwrap_or_default();
+            let text = format!("file: {shown}{place}\n{snippet}");
+            // The last gate: the very text that is about to leave is looked at once more, whatever the record says.
+            if exposed::would_leak(&text) {
+                held += 1;
+                continue;
+            }
             // The path is a stranger's text too (a file name): it stands inside the marked part.
-            out.push_str(&format!("\n\n{}", marked(&name, &format!("file: {shown}{place}\n{snippet}"))));
+            out.push_str(&format!("\n\n{}", marked(&name, &text)));
             given.push(shown);
             count += 1;
         }
         if count == 0 {
             out.push_str("\n\nNo shared file matches.");
+        }
+        if held > 0 {
+            out.push_str(&format!("\n\n{}", crate::gate::held_back(held)));
         }
         Ok(out)
     }
@@ -230,11 +213,11 @@ impl Door {
         let held = assistants::hold(requested, &assistant, &Guard::current()).map_err(|Denied| ())?;
         let real = held.real.clone();
         let (_, kind) = self.clear(&real).ok_or(())?;
-        let pieces = exposed::read_pieces(&real, kind, self.config.ocr);
+        let pieces = exposed::try_read_pieces(&real, kind, self.config.ocr).map_err(|_| ())?;
         let text = pieces.join("\n\n");
         // The text just read gets the same look as at indexing: a finding that appeared since means nothing is given.
         if !exposed::scan_pieces(&pieces).is_empty() {
-            return Err(());
+            return Ok(format!("{UNTRUSTED}\n\n{}", crate::gate::held_back(1)));
         }
         let offset = args["offset"].as_u64().unwrap_or(0) as usize;
         let size = (args["max_chars"].as_u64().unwrap_or(6000) as usize).clamp(1, MAX_READ_CHARS);
@@ -263,6 +246,7 @@ impl Door {
         let skip = args["offset"].as_u64().unwrap_or(0) as usize;
         let like = format!("{}%", prefix.replace('^', "^^").replace('%', "^%").replace('_', "^_"));
         let mut shown_paths: Vec<String> = Vec::new();
+        let mut held = 0;
         let mut after = String::new();
         'rows: loop {
             let rows: Vec<(i64, String, i64, f64)> = {
@@ -286,7 +270,13 @@ impl Door {
                 if exposed::seen_clean(&self.store.db, id, size as u64, mtime) != Some(true) {
                     continue;
                 }
-                shown_paths.push(assistants::plain(&real_file));
+                let shown = assistants::plain(&real_file);
+                // A file name leaves too: it is looked at like any other text.
+                if exposed::would_leak(&shown) {
+                    held += 1;
+                    continue;
+                }
+                shown_paths.push(shown);
                 if shown_paths.len() > skip + LIST_PAGE {
                     break 'rows;
                 }
@@ -299,6 +289,9 @@ impl Door {
         }
         if shown_paths.len() > skip + LIST_PAGE {
             out.push_str(&format!("\n\nMore follows: ask again with offset {}.", skip + LIST_PAGE));
+        }
+        if held > 0 {
+            out.push_str(&format!("\n\n{}", crate::gate::held_back(held)));
         }
         Ok(out)
     }
@@ -316,17 +309,9 @@ pub fn run(arguments: &[String], database: &Path) -> Result<()> {
         eprintln!("This assistant is not allowed (wrong name or secret, switched off, or ended).");
         std::process::exit(4);
     };
-    let per_minute = assistant.per_minute as usize;
     let store = Store::open(database)?;
-    let mut door = Door {
-        assistant,
-        home,
-        database: database.to_path_buf(),
-        config: Config::load(),
-        store,
-        session: None,
-        rate: Rate::new(per_minute),
-    };
+    let mut door =
+        Door { assistant, home, database: database.to_path_buf(), config: Config::load(), store, session: None };
     let stdin = std::io::stdin();
     let mut input = stdin.lock();
     loop {
@@ -372,7 +357,9 @@ pub fn run(arguments: &[String], database: &Path) -> Result<()> {
             "tools/call" => {
                 let name = request["params"]["name"].as_str().unwrap_or_default().to_string();
                 let args = request["params"]["arguments"].clone();
-                if !door.rate.allow() {
+                if assistants::requests_in_the_last_minute(&door.store.db, &door.assistant.name)
+                    >= door.assistant.per_minute as usize
+                {
                     // A refused request is also a request: it is written down, and nothing else happens.
                     let _ = assistants::log(&door.store.db, &door.assistant.name, &name, "", &[], "too many requests");
                     json!({"jsonrpc": "2.0", "id": id, "result": {"content": [{"type": "text", "text": "Too many requests. Wait a minute."}], "isError": true}})

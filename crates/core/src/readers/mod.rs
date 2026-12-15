@@ -1,9 +1,12 @@
 //! Readers turn files into what the model takes: pictures, text and sound.
 
+#[cfg(windows)]
+mod confine;
 pub mod images;
 pub mod media;
 pub mod office;
 pub mod pdf;
+pub mod sandbox;
 #[cfg(windows)]
 pub mod winrt;
 

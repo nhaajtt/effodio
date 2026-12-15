@@ -348,14 +348,14 @@ pub fn listen_all(store: &mut Store, stop: &AtomicBool) -> Result<usize> {
         return Ok(0);
     }
     prepare(store)?;
-    let waiting: Vec<(i64, String, f64)> = {
+    let waiting: Vec<(i64, String, f64, i64)> = {
         let mut select = store.db.prepare(
-            "SELECT files.id, files.path, files.mtime FROM files
+            "SELECT files.id, files.path, files.mtime, files.size FROM files
              LEFT JOIN speech_scans ON speech_scans.file = files.id
              WHERE files.kind IN ('audio', 'video') AND files.state = 'done'
                AND (speech_scans.file IS NULL OR speech_scans.mtime != files.mtime) ORDER BY files.id",
         )?;
-        let rows = select.query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?;
+        let rows = select.query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)))?;
         rows.collect::<effodio_core::rusqlite::Result<_>>()?
     };
     if waiting.is_empty() {
@@ -363,12 +363,15 @@ pub fn listen_all(store: &mut Store, stop: &AtomicBool) -> Result<usize> {
     }
     emit(&json!({"event": "deepening", "total": waiting.len()}));
     let mut done = 0;
-    for (file, path, mtime) in &waiting {
+    for (file, path, mtime, size) in &waiting {
         if stop.load(Ordering::Relaxed) {
             break;
         }
         emit(&json!({"event": "file", "done": done, "total": waiting.len(), "path": path}));
-        let said = listen(&SPEECH, Path::new(path)).unwrap_or_default();
+        let listened = listen(&SPEECH, Path::new(path));
+        let failed =
+            listened.as_ref().err().map(|error| format!("what is said in it could not be written down ({error})"));
+        let said = listened.unwrap_or_default();
         // Half a minute of talk to a passage.
         let mut passages: Vec<(f64, f64, String)> = Vec::new();
         for (from, to, words) in said {
@@ -398,6 +401,15 @@ pub fn listen_all(store: &mut Store, stop: &AtomicBool) -> Result<usize> {
             )?;
         }
         change.execute("INSERT OR REPLACE INTO speech_scans(file, mtime) VALUES(?, ?)", (file, mtime))?;
+        // What was said is looked at for private data like any text. Without a transcript the file is not known.
+        match &failed {
+            None => {
+                let spoken: Vec<String> = passages.iter().map(|(_, _, words)| words.clone()).collect();
+                let found = effodio_core::exposed::scan_pieces(&spoken);
+                effodio_core::exposed::set(&change, *file, path, *size as u64, *mtime, &found)?;
+            }
+            Some(why) => effodio_core::exposed::set_unknown(&change, *file, *size as u64, *mtime, why)?,
+        }
         change.commit()?;
         done += 1;
     }

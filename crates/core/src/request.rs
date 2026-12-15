@@ -3,6 +3,11 @@
 
 use std::io::{BufRead, BufReader, Read};
 
+/// What the local search door asks the helper for: a search that gives only what the assistants' door gives.
+pub fn door_search(words: &str, limit: u64) -> serde_json::Value {
+    serde_json::json!({"op": "door_search", "q": words, "limit": limit})
+}
+
 /// The most that is read of a request.
 pub const LIMIT: u64 = 16 * 1024;
 

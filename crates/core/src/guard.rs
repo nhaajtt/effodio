@@ -71,6 +71,10 @@ pub fn open_guarded_with(file: &Path, key: Option<&Key>) -> Result<(Store, Optio
         // A plain index from before is locked before anything judges it: under a key it would look damaged.
         crate::lock::upgrade(file, key)?;
     }
+    // A locked index met by a program that holds no key is not a damaged index: nothing is moved or replaced.
+    if key.is_none() && file.exists() && crate::lock::looks_locked(file) {
+        bail!("the index is locked with a key and this program holds none, so it was left as it is");
+    }
     if !file.exists() || sound(file, key)? {
         return Ok((Store::open_with(file, key)?, None));
     }
